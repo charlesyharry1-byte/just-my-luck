@@ -43,6 +43,7 @@ def test_soccer_matches_columns() -> None:
         "missing_regulars",
         "starters",
         "player_stats",
+        "kickoff_time",
     }
     assert isinstance(SoccerMatch.__table__.c.fouls.type, Integer)
     assert isinstance(SoccerMatch.__table__.c.referee.type, String)
@@ -68,3 +69,4 @@ def test_scheduled_matchups_include_referee() -> None:
     assert "referee" in ScheduledMatchup.__table__.columns
     assert "competition" in ScheduledMatchup.__table__.columns
     assert "match_status" in ScheduledMatchup.__table__.columns
+    assert "kickoff_time" in ScheduledMatchup.__table__.columns

@@ -51,6 +51,7 @@ class SoccerMatch(Base):
     missing_regulars: Mapped[str] = mapped_column(String, nullable=False, default="[]", server_default="[]")
     starters: Mapped[str] = mapped_column(String, nullable=False, default="[]", server_default="[]")
     player_stats: Mapped[str] = mapped_column(String, nullable=False, default="[]", server_default="[]")
+    kickoff_time: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
 
 
 class Prediction(Base):
@@ -114,6 +115,7 @@ class ScheduledMatchup(Base):
     live_home_fouls: Mapped[float | None] = mapped_column(Float, nullable=True)
     live_away_fouls: Mapped[float | None] = mapped_column(Float, nullable=True)
     external_id: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
+    kickoff_time: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
 
 
 class NbaInjury(Base):

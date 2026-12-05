@@ -165,6 +165,7 @@ export type SoccerMatch = {
   live_away_shots?: number | null;
   live_home_fouls?: number | null;
   live_away_fouls?: number | null;
+  kickoff_time?: string | null;
   home_averages?: TeamAverages | null;
   away_averages?: TeamAverages | null;
   referee_averages?: RefereeAverages | null;

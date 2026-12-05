@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -14,15 +14,15 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from data_access import read_frame
-from database import Base, engine, get_db, init_db
-from etl.competitions import competition_group, competition_label, competition_name
+from database import Base, SessionLocal, engine, get_db, init_db
+from etl.competitions import COMPETITIONS, competition_group, competition_label, competition_name
 from etl.live_tracker import build_nba_tracker, build_soccer_tracker, list_soccer_tracker
 from etl.nba_features import compute_hit_rate, select_player_games
 from etl.seed_data import player_slug
 from etl.soccer_analysis import build_soccer_match_analysis
-from etl.soccer_live import RECENT_FALLBACK_DAYS, UPCOMING_DAYS, dates_overlap_window, normalize_match_date, slate_match_date
+from etl.soccer_live import matches_target_date, normalize_match_date, slate_match_date, stored_date_text
 from etl.sync_live import refresh
-from ml.predictor import Projection, project_nba_stat, project_soccer_slate
+from ml.predictor import Projection, league_prior_soccer_projection, project_nba_stat, project_soccer_slate
 from models import NbaGame, NbaInjury, NbaPlayerGame, ScheduledMatchup, SoccerMatch
 
 DISCLAIMER = "Predictions are statistical estimates, not financial or betting advice."
@@ -203,9 +203,12 @@ def nba_player_detail(
 
 
 @app.get("/api/soccer/predictions")
-def soccer_predictions(db: Session = Depends(get_db)) -> dict[str, object]:
-    """Return today's soccer matches with pre-match projections and live counting stats."""
-    today = date.today()
+def soccer_predictions(
+    target_date: str | None = Query(None, alias="date"),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Return one day's soccer matches with projections for every fixture."""
+    today = _parse_query_date(target_date)
     scheduled = _soccer_slate(db, today)
     history = read_frame(db, SoccerMatch)
     matches: list[dict[str, object]] = []
@@ -232,6 +235,7 @@ def soccer_predictions(db: Session = Depends(get_db)) -> dict[str, object]:
                 "live_away_shots": _optional_float(slate.get("live_away_shots")),
                 "live_home_fouls": _optional_float(slate.get("live_home_fouls")),
                 "live_away_fouls": _optional_float(slate.get("live_away_fouls")),
+                "kickoff_time": stored_date_text(slate.get("kickoff_time")),
                 "home_averages": _empty_team_form(),
                 "away_averages": _empty_team_form(),
                 "referee_averages": {"fouls_per_game_L5": None, "fouls_per_game_L10": None},
@@ -243,8 +247,8 @@ def soccer_predictions(db: Session = Depends(get_db)) -> dict[str, object]:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     for match, projected in zip(matches, projected_rows, strict=True):
-        if projected is None:
-            continue
+        if not isinstance(projected, dict):
+            projected = league_prior_soccer_projection()
         model_version = projected["model_version"]
         match["home_averages"] = projected["home_averages"]
         match["away_averages"] = projected["away_averages"]
@@ -256,12 +260,21 @@ def soccer_predictions(db: Session = Depends(get_db)) -> dict[str, object]:
                 for key, value in predictions.items()
             }
 
+    matches.sort(key=_kickoff_sort_key)
+    _log_soccer_fixture_counts(db, today)
     return {
         "game_date": today.isoformat(),
         "model_version": model_version,
         "matches": matches,
         "disclaimer": DISCLAIMER,
     }
+
+
+@app.get("/api/soccer/counts")
+def soccer_counts(db: Session = Depends(get_db)) -> dict[str, object]:
+    """Fixture counts grouped by competition and calendar date."""
+    counts = _soccer_fixture_count_rows(db)
+    return {"counts": counts}
 
 
 @app.get("/api/soccer/match/{match_id:path}/analysis")
@@ -337,6 +350,12 @@ def run_sync_job(sport: str) -> None:
     """Pull live data and retrain models. The caller must already hold the sync flag."""
     try:
         refresh(sport)
+        if sport in {"all", "soccer"}:
+            db = SessionLocal()
+            try:
+                _log_soccer_fixture_counts(db, date.today())
+            finally:
+                db.close()
     except Exception:
         logger.exception("Background sync failed for sport=%s", sport)
     finally:
@@ -377,19 +396,82 @@ def _soccer_slate(db: Session, game_day: date) -> list[dict[str, object]]:
     frame = frame.loc[frame["sport"] == "soccer"].copy()
     if frame.empty:
         return []
-    start = game_day - timedelta(days=RECENT_FALLBACK_DAYS)
-    end = game_day + timedelta(days=UPCOMING_DAYS)
-    in_window = frame["game_date"].map(lambda value: dates_overlap_window(value, start, end))
-    if "match_status" in frame.columns:
-        status = frame["match_status"]
-        visible = in_window | status.isin(["Live", "Final"])
-    else:
-        visible = in_window
+    target = game_day.isoformat()
+    if "kickoff_time" not in frame.columns:
+        frame["kickoff_time"] = ""
+    visible = [
+        matches_target_date(day, target, kick)
+        for day, kick in zip(frame["game_date"], frame["kickoff_time"], strict=True)
+    ]
     frame = frame.loc[visible].copy()
-    frame["game_date"] = frame["game_date"].map(lambda value: slate_match_date(value, game_day))
-    if "competition" in frame.columns:
-        frame = frame.sort_values(["competition", "home_team"], kind="mergesort")
+    if frame.empty:
+        return []
+    kickoff = frame["kickoff_time"].map(stored_date_text)
+    game_days = frame["game_date"].map(stored_date_text)
+    frame["_kickoff_sort"] = [kick or day for kick, day in zip(kickoff, game_days, strict=True)]
+    sort_columns = ["_kickoff_sort", "home_team"]
+    frame = frame.sort_values(sort_columns, kind="mergesort").drop(columns="_kickoff_sort")
     return frame.to_dict(orient="records")
+
+
+def _kickoff_sort_key(match: dict[str, object]) -> tuple[str, str]:
+    kickoff = stored_date_text(match.get("kickoff_time")) or stored_date_text(match.get("game_date"))
+    return kickoff, str(match.get("home_team") or "")
+
+
+def _soccer_fixture_count_rows(db: Session) -> list[dict[str, object]]:
+    """Count scheduled, live, and finished fixtures by competition and date."""
+    rows = (
+        db.query(ScheduledMatchup.competition, ScheduledMatchup.game_date, ScheduledMatchup.kickoff_time)
+        .filter(ScheduledMatchup.sport == "soccer")
+        .all()
+    )
+    grouped: dict[tuple[str, str], int] = {}
+    for competition, game_date, kickoff_time in rows:
+        text = stored_date_text(game_date) or stored_date_text(kickoff_time)
+        day = text[:10]
+        key = (str(competition or ""), day)
+        grouped[key] = grouped.get(key, 0) + 1
+    return [
+        {"competition": competition, "date": day, "fixtures": count}
+        for (competition, day), count in sorted(grouped.items())
+    ]
+
+
+def _log_soccer_fixture_counts(db: Session, game_day: date) -> None:
+    """Log how many fixtures each competition has on `game_day`, including zeros."""
+    target = game_day.isoformat()
+    totals = {
+        str(row["competition"]): int(row["fixtures"])
+        for row in _soccer_fixture_count_rows(db)
+        if str(row["date"]).startswith(target)
+    }
+    for competition in COMPETITIONS:
+        count = totals.get(competition.slug, 0)
+        logger.info(
+            "soccer fixtures synced competition=%s date=%s count=%s",
+            competition.slug,
+            target,
+            count,
+        )
+        totals.pop(competition.slug, None)
+    for competition, count in sorted(totals.items()):
+        logger.info(
+            "soccer fixtures synced competition=%s date=%s count=%s",
+            competition,
+            target,
+            count,
+        )
+
+
+def _parse_query_date(value: str | None) -> date:
+    if value is None or not str(value).strip():
+        return date.today()
+    text = str(value).strip()
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="date must be YYYY-MM-DD") from exc
 
 
 def _soccer_match_id(slate: dict[str, object]) -> str:

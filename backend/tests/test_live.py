@@ -37,6 +37,8 @@ from etl.soccer_live import (
     map_espn_status,
     merge_referee,
     months_covering,
+    format_kickoff_iso,
+    matches_target_date,
     normalize_match_date,
     parse_espn_event,
     parse_espn_summary,
@@ -338,13 +340,14 @@ def test_completed_match_ids_are_cached_by_fixture() -> None:
 
 def test_scoreboard_range_and_kickoff_dates_match_calendar_days() -> None:
     today = date(2026, 12, 5)
-    assert scoreboard_dates(today) == "20261204-20261212"
+    assert scoreboard_dates(today) == "20261204-20261206"
     assert months_covering(scoreboard_dates(today)) == ["202612"]
     assert event_in_date_range({"date": "2026-12-05T15:00:00Z"}, scoreboard_dates(today))
     assert not event_in_date_range({"date": "2026-12-20T15:00:00Z"}, scoreboard_dates(today))
     kickoff = "2026-12-05T15:00:00Z"
     assert kickoff != today.isoformat()
     assert normalize_match_date(kickoff) == today
+    assert normalize_match_date("2026-12-05T23:30:00Z") == date(2026, 12, 5)
     assert slate_match_date(kickoff, today) == today
     assert dates_overlap_window(kickoff, today, today)
     utc_day, local_day = kickoff_calendar_dates("2026-12-05T23:30:00Z")
@@ -352,6 +355,33 @@ def test_scoreboard_range_and_kickoff_dates_match_calendar_days() -> None:
     assert abs((local_day - utc_day).days) <= 1
     assert dates_overlap_window("2026-12-05T23:30:00Z", utc_day, utc_day)
     assert dates_overlap_window("2026-12-05T23:30:00Z", local_day, local_day)
+    assert matches_target_date("2026-12-05T23:30:00Z", "2026-12-05")
+    assert matches_target_date(date(2026, 12, 6), "2026-12-05", "2026-12-05T23:30:00Z")
+    assert not matches_target_date("2026-12-06T15:00:00Z", "2026-12-05")
+    kickoff = datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+    assert format_kickoff_iso(kickoff) == "2026-12-05T23:30:00Z"
+
+
+def test_saved_rows_use_the_utc_date_and_full_kickoff() -> None:
+    from etl.soccer_live import _match_rows
+
+    fixture = SoccerFixture(
+        cache_key="espn:eng.1:1",
+        competition="eng.1",
+        game_date=date(2026, 12, 6),
+        home_team="Arsenal",
+        away_team="Chelsea",
+        referee="Unlisted",
+        status="Final",
+        home_shots=10,
+        away_shots=8,
+        home_fouls=11,
+        away_fouls=9,
+        kickoff=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc),
+    )
+    rows = _match_rows(fixture)
+    assert {row.date.isoformat() for row in rows} == {"2026-12-05"}
+    assert {row.kickoff_time for row in rows} == {"2026-12-05T23:30:00Z"}
 
 
 def test_summary_referee_replaces_unlisted_and_skips_assistants() -> None:

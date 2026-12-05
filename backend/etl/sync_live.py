@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import date
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 from data_access import read_frame
 from database import SessionLocal, init_db
 from etl.nba_live import sync_nba
-from etl.soccer_live import RECENT_FALLBACK_DAYS, UPCOMING_DAYS, dates_overlap_window, slate_match_date, sync_soccer
-from ml.predictor import project_soccer_slate
+from etl.soccer_live import matches_target_date, normalize_match_date, sync_soccer
+from ml.predictor import league_prior_soccer_projection, project_soccer_slate
 from ml.train_models import ARTIFACT_DIR, load_history, print_metrics, train_all, train_nba_models, train_soccer_models
 from models import Prediction, ScheduledMatchup, SoccerMatch
 
@@ -89,31 +89,37 @@ def store_soccer_predictions(session: Session, today: date | None = None) -> int
     scheduled = read_frame(session, ScheduledMatchup)
     history = read_frame(session, SoccerMatch)
     session.execute(delete(Prediction).where(Prediction.sport == "soccer"))
-    if scheduled.empty or history.empty:
+    if scheduled.empty:
         session.flush()
         return 0
     scheduled = scheduled.loc[scheduled["sport"] == "soccer"].copy()
     if scheduled.empty:
         session.flush()
         return 0
-    start = today - timedelta(days=RECENT_FALLBACK_DAYS)
-    end = today + timedelta(days=UPCOMING_DAYS)
-    in_window = scheduled["game_date"].map(lambda value: dates_overlap_window(value, start, end))
-    status = scheduled["match_status"] if "match_status" in scheduled.columns else "Scheduled"
-    slate = scheduled.loc[in_window | status.isin(["Live", "Final"])].copy()
-    slate["game_date"] = slate["game_date"].map(lambda value: slate_match_date(value, today))
+    target = today.isoformat()
+    days = list(scheduled["game_date"])
+    kicks = list(scheduled["kickoff_time"]) if "kickoff_time" in scheduled.columns else [""] * len(days)
+    visible = [matches_target_date(day, target, kick) for day, kick in zip(days, kicks, strict=True)]
+    slate = scheduled.loc[visible].copy()
+    if slate.empty:
+        session.flush()
+        return 0
+    slate["game_date"] = slate["game_date"].map(normalize_match_date)
     stored = 0
     fixtures = [
         (str(row.home_team), str(row.away_team), str(row.referee or "Unlisted"), row.game_date)
         for row in slate.itertuples(index=False)
     ]
-    try:
-        projected_rows = project_soccer_slate(history, fixtures)
-    except FileNotFoundError:
-        projected_rows = []
+    if history.empty:
+        projected_rows = [league_prior_soccer_projection() for _ in fixtures]
+    else:
+        try:
+            projected_rows = project_soccer_slate(history, fixtures)
+        except FileNotFoundError:
+            projected_rows = [league_prior_soccer_projection() for _ in fixtures]
     for row, projected in zip(slate.itertuples(index=False), projected_rows, strict=False):
-        if projected is None:
-            continue
+        if not isinstance(projected, dict):
+            projected = league_prior_soccer_projection()
         predictions = projected["predictions"]
         if not isinstance(predictions, dict):
             continue

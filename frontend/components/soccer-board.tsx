@@ -185,6 +185,14 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
   );
 }
 
+function kickoffSortKey(match: SoccerMatch): string {
+  const kickoff = match?.kickoff_time?.trim();
+  if (kickoff) {
+    return kickoff;
+  }
+  return match?.game_date?.trim() || "";
+}
+
 function matchesFilter(match: SoccerMatch, competition: SoccerCompetitionId): boolean {
   if (competition === "all") {
     return true;
@@ -217,7 +225,7 @@ function EmptyState({
     <article className="rounded-2xl border border-dashed border-white/15 bg-[#0c1219] px-6 py-10 text-center">
       <h2 className="text-lg font-semibold text-zinc-50">No matches for this competition</h2>
       <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-zinc-400">
-        Nothing in {label} is on the slate. Sync to pull today&apos;s matches and the next 7 days.
+        Nothing in {label} is on today&apos;s slate. Sync to pull scheduled, live, and finished matches.
       </p>
       <button
         type="button"
@@ -275,7 +283,13 @@ export function SoccerBoard({ dataVersion = 0 }: { dataVersion?: number }) {
     }
   }
 
-  const matches = payload?.matches ?? [];
+  const matches = [...(payload?.matches ?? [])].sort((left, right) => {
+    const byKickoff = kickoffSortKey(left).localeCompare(kickoffSortKey(right));
+    if (byKickoff !== 0) {
+      return byKickoff;
+    }
+    return (left?.home_team ?? "").localeCompare(right?.home_team ?? "");
+  });
   const visible = matches.filter((match) => matchesFilter(match, competition));
   const selected = SOCCER_COMPETITIONS.find((option) => option.id === competition);
 

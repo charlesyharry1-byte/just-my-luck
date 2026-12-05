@@ -172,8 +172,7 @@ def test_soccer_predictions_cover_shots_and_fouls(client: TestClient) -> None:
         assert "live_away_shots" in match
         assert "live_home_fouls" in match
         assert "live_away_fouls" in match
-        if match["predictions"] is None:
-            continue
+        assert match["predictions"] is not None
         for side in ("home_averages", "away_averages"):
             assert match[side]["shots_L5"] is not None
             assert match[side]["shots_L10"] is not None
@@ -186,6 +185,28 @@ def test_soccer_predictions_cover_shots_and_fouls(client: TestClient) -> None:
             assert projection["label"] == label
             assert projection["confidence_low"] <= projection["predicted_value"] <= projection["confidence_high"]
     assert any(match["predictions"] for match in body["matches"])
+
+
+def test_soccer_counts_group_fixtures_and_date_query_is_a_prefix(client: TestClient) -> None:
+    counts = client.get("/api/soccer/counts")
+    assert counts.status_code == 200
+    body = counts.json()["counts"]
+    assert isinstance(body, list)
+    assert body
+    for row in body:
+        assert "competition" in row
+        assert row["date"]
+        assert row["fixtures"] >= 1
+    today = date.today().isoformat()
+    dated = client.get("/api/soccer/predictions", params={"date": today})
+    assert dated.status_code == 200
+    assert dated.json()["game_date"] == today
+    assert dated.json()["matches"]
+    for match in dated.json()["matches"]:
+        assert str(match["game_date"]).startswith(today) or str(match.get("kickoff_time") or "").startswith(today)
+        assert match["predictions"]["combined_shots"]["predicted_value"] >= 0
+    missing = client.get("/api/soccer/predictions", params={"date": "not-a-date"})
+    assert missing.status_code == 422
 
 
 def test_soccer_match_analysis_covers_both_teams(client: TestClient) -> None:

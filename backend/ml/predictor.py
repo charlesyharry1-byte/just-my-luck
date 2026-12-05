@@ -25,6 +25,8 @@ from ml.train_models import (
 FALLBACK_MODEL_VERSION = "weighted-l5-l10"
 L5_WEIGHT = 0.6
 L10_WEIGHT = 0.4
+LEAGUE_AVG_SHOTS = 12.5
+LEAGUE_AVG_FOULS = 11.5
 
 SHOT_AND_FOUL_AVERAGES: dict[str, str] = {
     "shots_L5": "shots_for_L5",
@@ -279,14 +281,14 @@ class SoccerFormIndex:
             cutoff = int(np.searchsorted(block["dates"], np.datetime64(game_date), side="left"))
             prior = {name: values[:cutoff] for name, values in block.items() if name != "dates"}
         return {
-            "shots_L5": _tail_mean(prior["shots"], 5),
-            "shots_L10": _tail_mean(prior["shots"], 10),
-            "shots_allowed_L5": _tail_mean(prior["shots_against"], 5),
-            "shots_allowed_L10": _tail_mean(prior["shots_against"], 10),
-            "fouls_L5": _tail_mean(prior["fouls"], 5),
-            "fouls_L10": _tail_mean(prior["fouls"], 10),
-            "fouls_drawn_L5": _tail_mean(prior["fouled"], 5),
-            "fouls_drawn_L10": _tail_mean(prior["fouled"], 10),
+            "shots_L5": _window_mean(prior["shots"], 5, LEAGUE_AVG_SHOTS),
+            "shots_L10": _window_mean(prior["shots"], 10, LEAGUE_AVG_SHOTS),
+            "shots_allowed_L5": _window_mean(prior["shots_against"], 5, LEAGUE_AVG_SHOTS),
+            "shots_allowed_L10": _window_mean(prior["shots_against"], 10, LEAGUE_AVG_SHOTS),
+            "fouls_L5": _window_mean(prior["fouls"], 5, LEAGUE_AVG_FOULS),
+            "fouls_L10": _window_mean(prior["fouls"], 10, LEAGUE_AVG_FOULS),
+            "fouls_drawn_L5": _window_mean(prior["fouled"], 5, LEAGUE_AVG_FOULS),
+            "fouls_drawn_L10": _window_mean(prior["fouled"], 10, LEAGUE_AVG_FOULS),
         }
 
     def _referee_form(self, referee: str, game_date: date) -> tuple[float, float]:
@@ -294,13 +296,13 @@ class SoccerFormIndex:
         if block is not None:
             cutoff = int(np.searchsorted(block["dates"], np.datetime64(game_date), side="left"))
             prior = block["totals"][:cutoff]
-            if prior.size:
-                return _tail_mean(prior, 5), _tail_mean(prior, 10)
+            if prior.size and np.isfinite(prior).any():
+                return _window_mean(prior, 5, LEAGUE_AVG_FOULS * 2), _window_mean(prior, 10, LEAGUE_AVG_FOULS * 2)
         fallback_cutoff = int(np.searchsorted(self._all_dates, np.datetime64(game_date), side="left"))
         fallback_values = self._all_totals[:fallback_cutoff]
-        fallback = float(fallback_values.mean()) if fallback_values.size else 0.0
-        if np.isnan(fallback):
-            fallback = 0.0
+        fallback = float(fallback_values[np.isfinite(fallback_values)].mean()) if np.isfinite(fallback_values).any() else LEAGUE_AVG_FOULS * 2
+        if not np.isfinite(fallback):
+            fallback = LEAGUE_AVG_FOULS * 2
         return fallback, fallback
 
 
@@ -313,7 +315,7 @@ def project_soccer_slate(
     if not fixtures:
         return []
     if history.empty:
-        return [_empty_soccer_projection() for _ in fixtures]
+        return [league_prior_soccer_projection() for _ in fixtures]
     index = SoccerFormIndex(history)
     bundle = _bundle_or_none("soccer", artifact_dir)
     projected: list[dict[str, object] | None] = []
@@ -322,7 +324,10 @@ def project_soccer_slate(
         try:
             projected.append(index.project(bundle, home_team, away_team, referee or "Unlisted", played))
         except ValueError:
-            projected.append(None)
+            try:
+                projected.append(index.project(None, home_team, away_team, referee or "Unlisted", played))
+            except ValueError:
+                projected.append(league_prior_soccer_projection())
     return projected
 
 
@@ -425,21 +430,62 @@ def _soccer_rolling_payload(
     }
 
 
-def _empty_soccer_projection() -> dict[str, object]:
-    """A zeroed slate row used when no match history has been stored yet."""
-    zeros = _projection_from_windows("stat", None, None)
-    predictions = {
-        key: Projection(key, zeros.predicted_value, zeros.confidence_low, zeros.confidence_high, FALLBACK_MODEL_VERSION)
-        for key in ("combined_shots", "combined_fouls", "home_team_shots", "away_team_shots")
+def league_prior_form() -> dict[str, float]:
+    """League-average shot and foul rates used when a team has no prior games."""
+    return {
+        "shots_L5": LEAGUE_AVG_SHOTS,
+        "shots_L10": LEAGUE_AVG_SHOTS,
+        "shots_allowed_L5": LEAGUE_AVG_SHOTS,
+        "shots_allowed_L10": LEAGUE_AVG_SHOTS,
+        "fouls_L5": LEAGUE_AVG_FOULS,
+        "fouls_L10": LEAGUE_AVG_FOULS,
+        "fouls_drawn_L5": LEAGUE_AVG_FOULS,
+        "fouls_drawn_L10": LEAGUE_AVG_FOULS,
     }
-    empty_form = {label: None for label in SHOT_AND_FOUL_AVERAGES}
+
+
+def league_prior_soccer_projection() -> dict[str, object]:
+    """Combined and team projections from 12.5 shots and 11.5 fouls per side."""
+    home_shots = _projection_from_windows("home_team_shots", LEAGUE_AVG_SHOTS, LEAGUE_AVG_SHOTS)
+    away_shots = _projection_from_windows("away_team_shots", LEAGUE_AVG_SHOTS, LEAGUE_AVG_SHOTS)
+    predictions = {
+        "combined_shots": _projection_from_windows(
+            "combined_shots",
+            LEAGUE_AVG_SHOTS * 2,
+            LEAGUE_AVG_SHOTS * 2,
+        ),
+        "combined_fouls": _projection_from_windows(
+            "combined_fouls",
+            LEAGUE_AVG_FOULS * 2,
+            LEAGUE_AVG_FOULS * 2,
+        ),
+        "home_team_shots": home_shots,
+        "away_team_shots": away_shots,
+    }
+    form = league_prior_form()
     return {
         "predictions": predictions,
-        "home_averages": empty_form,
-        "away_averages": dict(empty_form),
-        "referee_averages": {"fouls_per_game_L5": None, "fouls_per_game_L10": None},
+        "home_averages": form,
+        "away_averages": dict(form),
+        "referee_averages": {
+            "fouls_per_game_L5": LEAGUE_AVG_FOULS * 2,
+            "fouls_per_game_L10": LEAGUE_AVG_FOULS * 2,
+        },
         "model_version": FALLBACK_MODEL_VERSION,
     }
+
+
+def _empty_soccer_projection() -> dict[str, object]:
+    """Slate row used when no match history has been stored yet."""
+    return league_prior_soccer_projection()
+
+
+def _window_mean(values: np.ndarray, window: int, fallback: float) -> float:
+    """Mean of the last finite values, or the league prior when the window is empty."""
+    finite = values[np.isfinite(values)] if values.size else values
+    if finite.size == 0:
+        return fallback
+    return float(finite[-window:].mean())
 
 
 def _tail_mean(values: np.ndarray, window: int) -> float:

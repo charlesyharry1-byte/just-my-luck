@@ -137,14 +137,14 @@ def football_season(day: date) -> int:
 
 
 def scoreboard_dates(today: date) -> str:
-    """ESPN scoreboard range covering yesterday through the next 7 days.
+    """ESPN scoreboard range covering yesterday through tomorrow.
 
-    The extra day overlaps UTC and local calendars. Callers send this
-    `YYYYMMDD-YYYYMMDD` value. When ESPN rejects the range, the same dates
-    are loaded from each `YYYYMM` month scoreboard and clipped to the window.
+    Callers send this `YYYYMMDD-YYYYMMDD` value as `?dates=`. When ESPN
+    rejects the range, the same dates are loaded from each `YYYYMM` month
+    scoreboard and clipped to the window.
     """
     start = today - timedelta(days=1)
-    end = today + timedelta(days=UPCOMING_DAYS)
+    end = today + timedelta(days=1)
     return f"{start.strftime('%Y%m%d')}-{end.strftime('%Y%m%d')}"
 
 
@@ -189,14 +189,46 @@ def kickoff_calendar_dates(value: object) -> tuple[date, date]:
 
 
 def normalize_match_date(value: object) -> date:
-    """Calendar date stored in SQLite and compared by the predictions API.
+    """Calendar date stored in SQLite, taken from the UTC kickoff.
 
-    An ISO kickoff such as `2026-12-05T15:00:00Z` becomes 5 December on the
-    local calendar when that is the match date, instead of being compared to
-    the raw timestamp string.
+    `2026-12-05T23:30:00Z` is 5 December, so a later local clock cannot hide
+    the match from that day's slate.
     """
-    _utc_day, local_day = kickoff_calendar_dates(value)
-    return local_day
+    utc_day, _local_day = kickoff_calendar_dates(value)
+    return utc_day
+
+
+def stored_date_text(value: object) -> str:
+    """String form of a stored date or kickoff, safe for a prefix comparison."""
+    if value is None:
+        return ""
+    if isinstance(value, float) and value != value:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if text.lower() in {"", "nat", "none", "nan", "null"}:
+        return ""
+    return text
+
+
+def matches_target_date(value: object, target: str, kickoff_time: object = None) -> bool:
+    """True when a stored date or ISO kickoff begins with `YYYY-MM-DD`."""
+    if not target:
+        return False
+    if stored_date_text(value).startswith(target):
+        return True
+    return stored_date_text(kickoff_time).startswith(target)
+
+
+def format_kickoff_iso(value: datetime | None) -> str:
+    """UTC kickoff as `YYYY-MM-DDTHH:MM:SSZ`, or an empty string."""
+    if value is None:
+        return ""
+    moment = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def slate_match_date(value: object, today: date) -> date:
@@ -728,6 +760,13 @@ def sync_soccer(session: Session, today: date | None = None, *, force: bool = Fa
         _replace_slate(session, slate, today)
         _touch_cursor(session, f"soccer-live:{provider}", "polled")
     gc.collect()
+    by_competition = count_fixtures_by_competition(session, today)
+    slate_total = sum(by_competition.values())
+    print(
+        f"Soccer fixtures on {today.isoformat()}: "
+        + ", ".join(f"{slug}={count}" for slug, count in by_competition.items()),
+        flush=True,
+    )
     return {
         "provider": provider,
         "live_polled": due,
@@ -735,9 +774,25 @@ def sync_soccer(session: Session, today: date | None = None, *, force: bool = Fa
         "matches_added": added,
         "matches_skipped": skipped,
         "cached_matches": len(cached) + added,
-        "fixtures": len(slate) if due else 0,
+        "fixtures": slate_total,
+        "slate_date": today.isoformat(),
+        "fixtures_by_competition": by_competition,
         "used_recent_fallback": used_fallback,
     }
+
+
+def count_fixtures_by_competition(session: Session, today: date) -> dict[str, int]:
+    """Count stored soccer fixtures whose date or kickoff starts with `today`."""
+    target = today.isoformat()
+    counts = {competition.slug: 0 for competition in COMPETITIONS}
+    rows = session.query(ScheduledMatchup).filter(ScheduledMatchup.sport == "soccer").all()
+    for row in rows:
+        kickoff = getattr(row, "kickoff_time", "")
+        if not matches_target_date(row.game_date, target, kickoff):
+            continue
+        slug = str(row.competition or "")
+        counts[slug] = counts.get(slug, 0) + 1
+    return counts
 
 
 def _sync_espn(
@@ -1109,13 +1164,15 @@ def _match_rows(
         ),
     )
     rows: list[SoccerMatch] = []
+    stored_day = normalize_match_date(fixture.kickoff or fixture.game_date)
+    kickoff_time = format_kickoff_iso(fixture.kickoff)
     for team, opponent, is_home, goals, shots, fouls, fouled, shots_on_target, xg, sheet in pairs:
         sent_off = [player.name for player in sheet.players if player.red_cards > 0]
         missing = detect_missing_regulars(history.get(team, []), sheet.starters, sent_off)
         rows.append(
             SoccerMatch(
                 match_id=f"{fixture.cache_key}:{slugify(team)}",
-                date=fixture.game_date,
+                date=stored_day,
                 team=team,
                 opponent=opponent,
                 is_home=is_home,
@@ -1127,6 +1184,7 @@ def _match_rows(
                 xg=float(xg),
                 referee=referee,
                 competition=fixture.competition,
+                kickoff_time=kickoff_time,
                 red_cards=int(sheet.red_cards),
                 possession=sheet.possession,
                 formation=sheet.formation,
@@ -1157,7 +1215,7 @@ def _replace_slate(session: Session, fixtures: list[SoccerFixture], today: date)
         session.add(
             ScheduledMatchup(
                 sport="soccer",
-                game_date=fixture.game_date,
+                game_date=normalize_match_date(fixture.kickoff or fixture.game_date),
                 home_team=fixture.home_team,
                 away_team=fixture.away_team,
                 players="",
@@ -1170,6 +1228,7 @@ def _replace_slate(session: Session, fixtures: list[SoccerFixture], today: date)
                 live_home_fouls=fixture.home_fouls,
                 live_away_fouls=fixture.away_fouls,
                 external_id=fixture.cache_key,
+                kickoff_time=format_kickoff_iso(fixture.kickoff),
             )
         )
 

@@ -1,6 +1,7 @@
 """Leakage checks and baseline comparisons for the NBA and soccer models."""
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,14 @@ import pytest
 
 from etl.nba_features import COMBO_COMPONENTS
 from etl.seed_data import build_soccer_history
-from ml.predictor import SoccerFormIndex, project_nba_stat, project_soccer_match
+from ml.predictor import (
+    LEAGUE_AVG_FOULS,
+    LEAGUE_AVG_SHOTS,
+    SoccerFormIndex,
+    project_nba_stat,
+    project_soccer_match,
+    project_soccer_slate,
+)
 from ml.train_models import (
     NBA_COMBOS,
     NBA_TARGETS,
@@ -80,6 +88,28 @@ def test_soccer_upcoming_form_uses_prior_matches_only() -> None:
     assert fast["fouls_L5"] == pytest.approx(arsenal["fouls"].tail(5).mean())
     fast_l5, _fast_l10 = index._referee_form(str(referee), TODAY)
     assert fast_l5 == pytest.approx(expected)
+    missing = index._team_form("Newly Promoted", TODAY)
+    assert missing["shots_L5"] == LEAGUE_AVG_SHOTS
+    assert missing["shots_L10"] == LEAGUE_AVG_SHOTS
+    assert missing["fouls_L5"] == LEAGUE_AVG_FOULS
+    assert missing["fouls_L10"] == LEAGUE_AVG_FOULS
+    empty = project_soccer_slate(pd.DataFrame(), [("Cup Home", "Cup Away", "Unlisted", TODAY)])
+    assert len(empty) == 1
+    assert empty[0] is not None
+    assert empty[0]["predictions"]["combined_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS * 2)
+    assert empty[0]["predictions"]["combined_fouls"].predicted_value == pytest.approx(LEAGUE_AVG_FOULS * 2)
+    assert empty[0]["predictions"]["home_team_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS)
+    assert empty[0]["predictions"]["away_team_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS)
+    with_history = project_soccer_slate(
+        matches,
+        [("Newly Promoted", "Also New", "Unlisted", TODAY)],
+        artifact_dir=Path("missing-soccer-models"),
+    )
+    assert with_history[0] is not None
+    assert with_history[0]["home_averages"]["shots_L5"] == LEAGUE_AVG_SHOTS
+    assert with_history[0]["away_averages"]["fouls_L5"] == LEAGUE_AVG_FOULS
+    assert with_history[0]["predictions"]["home_team_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS)
+    assert with_history[0]["predictions"]["combined_fouls"].predicted_value == pytest.approx(LEAGUE_AVG_FOULS * 2)
 
 
 def test_print_metrics_names_the_baseline(capsys: pytest.CaptureFixture[str]) -> None:
