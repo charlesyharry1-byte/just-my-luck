@@ -1,0 +1,20 @@
+---
+description: Core standards for the NBA and soccer stats predictor
+alwaysApply: true
+---
+
+# Project Rules: NBA & Soccer Stats Predictor
+
+## Tech Stack
+- Backend: Python 3.11+, FastAPI, SQLite (via SQLAlchemy), pandas, scikit-learn, lightgbm.
+- Frontend: Next.js (App Router), TypeScript, Tailwind CSS.
+
+## Machine Learning & Data Rules
+- NEVER leak future data: All rolling averages (5-game, 10-game) must use `.shift(1)` sorted strictly by game date before computing means.
+- Keep NBA and soccer feature pipelines and models completely separate.
+- Always compare models against a simple baseline (e.g., season average) and log MAE/RMSE.
+
+## Coding Workflow
+- Write clean, modular functions with type hints.
+- Include `pytest` unit tests for any data-processing or prediction logic.
+- Include a clear disclaimer in UI components noting predictions are statistical estimates, not financial or betting advice.

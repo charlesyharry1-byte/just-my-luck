@@ -1,0 +1,382 @@
+"""Load saved models and project NBA props and soccer match stats.
+
+Combo NBA props are sums of the PTS, REB, and AST models. Intervals are the
+15th and 85th percentile models, clipped so the point prediction stays inside.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ml.train_models import (
+    ARTIFACT_DIR,
+    NBA_COMBOS,
+    NBA_TARGETS,
+    build_nba_upcoming_row,
+    soccer_upcoming_frames,
+)
+
+SHOT_AND_FOUL_AVERAGES: dict[str, str] = {
+    "shots_L5": "shots_for_L5",
+    "shots_L10": "shots_for_L10",
+    "shots_allowed_L5": "shots_allowed_L5",
+    "shots_allowed_L10": "shots_allowed_L10",
+    "fouls_L5": "fouls_committed_L5",
+    "fouls_L10": "fouls_committed_L10",
+    "fouls_drawn_L5": "fouls_drawn_L5",
+    "fouls_drawn_L10": "fouls_drawn_L10",
+}
+
+
+@dataclass(frozen=True)
+class Projection:
+    """A point prediction and its 15th/85th percentile bounds."""
+
+    stat: str
+    predicted_value: float
+    confidence_low: float
+    confidence_high: float
+    model_version: str
+
+
+def project_nba_stat(
+    player_logs: pd.DataFrame,
+    team_games: pd.DataFrame,
+    player: str,
+    stat: str,
+    *,
+    game_date: date,
+    is_home: bool,
+    opponent: str,
+    artifact_dir: Path | None = None,
+) -> tuple[Projection, dict[str, object]]:
+    """Project one player stat for an upcoming game and return the model context."""
+    row = build_nba_upcoming_row(
+        player_logs,
+        team_games,
+        player=player,
+        game_date=game_date,
+        is_home=is_home,
+        opponent=opponent,
+    )
+    bundle = get_bundle("nba", artifact_dir)
+    projection = project_nba_from_row(row, stat, bundle)
+    context = {
+        "opponent": str(row.iloc[0]["opponent"]),
+        "is_home": bool(int(row.iloc[0]["is_home"])),
+        "is_back_to_back": bool(int(row.iloc[0]["is_b2b"])),
+        "projected_minutes": float(row.iloc[0]["projected_minutes"]),
+    }
+    return projection, context
+
+
+def project_nba_from_row(row: pd.DataFrame, stat: str, bundle: dict[str, object]) -> Projection:
+    """Project a stat, summing component models for PRA, PR, PA, and RA."""
+    stat_key = stat.upper()
+    if stat_key in NBA_COMBOS:
+        parts = [_predict_target(bundle, part, row) for part in NBA_COMBOS[stat_key]]
+        return Projection(
+            stat=stat_key,
+            predicted_value=sum(part.predicted_value for part in parts),
+            confidence_low=sum(part.confidence_low for part in parts),
+            confidence_high=sum(part.confidence_high for part in parts),
+            model_version=str(bundle["model_version"]),
+        )
+    if stat_key not in NBA_TARGETS:
+        known = ", ".join([*NBA_TARGETS, *NBA_COMBOS])
+        raise ValueError(f"unknown stat {stat!r}; expected one of {known}")
+    return _predict_target(bundle, stat_key, row)
+
+
+def project_soccer_match(
+    history: pd.DataFrame,
+    *,
+    home_team: str,
+    away_team: str,
+    referee: str,
+    game_date: date,
+    artifact_dir: Path | None = None,
+) -> dict[str, object]:
+    """Project combined shots, combined fouls, and each team's shots."""
+    match_row, home_row, away_row = soccer_upcoming_frames(
+        history,
+        home_team,
+        away_team,
+        referee,
+        game_date,
+    )
+    bundle = get_bundle("soccer", artifact_dir)
+    predictions = {
+        "combined_shots": _predict_target(bundle, "combined_shots", match_row),
+        "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
+        "home_team_shots": _predict_target(bundle, "team_shots", home_row),
+        "away_team_shots": _predict_target(bundle, "team_shots", away_row),
+    }
+    return {
+        "predictions": predictions,
+        "home_averages": team_form(home_row),
+        "away_averages": team_form(away_row),
+        "referee_averages": referee_form(match_row),
+        "model_version": str(bundle["model_version"]),
+    }
+
+
+class SoccerFormIndex:
+    """Prior-only shot and foul form, computed once for a whole slate.
+
+    Each lookup uses games strictly before the match date, which is the same
+    rule as `.shift(1)` on a row appended after that team's history.
+    """
+
+    def __init__(self, history: pd.DataFrame) -> None:
+        if history.empty:
+            raise ValueError("soccer history is empty")
+        frame = history.copy()
+        frame["date"] = pd.to_datetime(frame["date"])
+        if frame.duplicated(["date", "team", "opponent"]).any():
+            frame = frame.drop_duplicates(["date", "team", "opponent"], keep="last")
+        opponent = frame.loc[:, ["date", "team", "opponent", "shots", "fouls"]].rename(
+            columns={"team": "opponent", "opponent": "team", "shots": "shots_against", "fouls": "fouls_against"}
+        )
+        merged = frame.merge(opponent, on=["date", "team", "opponent"], how="left")
+        sort_columns = ["date", "match_id"] if "match_id" in merged.columns else ["date"]
+        self.teams: dict[str, dict[str, np.ndarray]] = {}
+        for team, group in merged.groupby("team", sort=False):
+            ordered = group.sort_values(sort_columns, kind="mergesort")
+            self.teams[str(team)] = {
+                "dates": ordered["date"].to_numpy(dtype="datetime64[ns]"),
+                "shots": ordered["shots"].to_numpy(dtype=float),
+                "shots_against": ordered["shots_against"].to_numpy(dtype=float),
+                "fouls": ordered["fouls"].to_numpy(dtype=float),
+                "fouled": ordered["fouled"].to_numpy(dtype=float),
+            }
+        home = merged.loc[merged["is_home"].astype(bool)].copy()
+        home["total_fouls"] = home["fouls"].astype(float) + home["fouled"].astype(float)
+        home = home.sort_values(["date"], kind="mergesort")
+        self._all_dates = home["date"].to_numpy(dtype="datetime64[ns]")
+        self._all_totals = home["total_fouls"].to_numpy(dtype=float)
+        self.referees: dict[str, dict[str, np.ndarray]] = {}
+        for referee, group in home.groupby("referee", sort=False):
+            ordered = group.sort_values(["date"], kind="mergesort")
+            self.referees[str(referee)] = {
+                "dates": ordered["date"].to_numpy(dtype="datetime64[ns]"),
+                "totals": ordered["total_fouls"].to_numpy(dtype=float),
+            }
+
+    def project(
+        self,
+        bundle: dict[str, object],
+        home_team: str,
+        away_team: str,
+        referee: str,
+        game_date: date,
+    ) -> dict[str, object]:
+        """Project one match from the precomputed prior-only form."""
+        home_form = self._team_form(home_team, game_date)
+        away_form = self._team_form(away_team, game_date)
+        referee_l5, referee_l10 = self._referee_form(referee, game_date)
+        match_row = pd.DataFrame(
+            [
+                {
+                    "home_shots_L5": home_form["shots_L5"],
+                    "home_shots_L10": home_form["shots_L10"],
+                    "away_shots_L5": away_form["shots_L5"],
+                    "away_shots_L10": away_form["shots_L10"],
+                    "home_shots_allowed_L5": home_form["shots_allowed_L5"],
+                    "home_shots_allowed_L10": home_form["shots_allowed_L10"],
+                    "away_shots_allowed_L5": away_form["shots_allowed_L5"],
+                    "away_shots_allowed_L10": away_form["shots_allowed_L10"],
+                    "home_fouls_L5": home_form["fouls_L5"],
+                    "home_fouls_L10": home_form["fouls_L10"],
+                    "away_fouls_L5": away_form["fouls_L5"],
+                    "away_fouls_L10": away_form["fouls_L10"],
+                    "home_fouls_drawn_L5": home_form["fouls_drawn_L5"],
+                    "home_fouls_drawn_L10": home_form["fouls_drawn_L10"],
+                    "away_fouls_drawn_L5": away_form["fouls_drawn_L5"],
+                    "away_fouls_drawn_L10": away_form["fouls_drawn_L10"],
+                    "referee_avg_total_fouls_L5": referee_l5,
+                    "referee_avg_total_fouls_L10": referee_l10,
+                }
+            ]
+        )
+        home_row = self._team_row(home_form, away_form, is_home=1)
+        away_row = self._team_row(away_form, home_form, is_home=0)
+        predictions = {
+            "combined_shots": _predict_target(bundle, "combined_shots", match_row),
+            "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
+            "home_team_shots": _predict_target(bundle, "team_shots", home_row),
+            "away_team_shots": _predict_target(bundle, "team_shots", away_row),
+        }
+        return {
+            "predictions": predictions,
+            "home_averages": team_form(home_row),
+            "away_averages": team_form(away_row),
+            "referee_averages": {
+                "fouls_per_game_L5": None if np.isnan(referee_l5) else float(referee_l5),
+                "fouls_per_game_L10": None if np.isnan(referee_l10) else float(referee_l10),
+            },
+            "model_version": str(bundle["model_version"]),
+        }
+
+    def _team_row(self, side: dict[str, float], opponent: dict[str, float], is_home: int) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {
+                    "shots_for_L5": side["shots_L5"],
+                    "shots_for_L10": side["shots_L10"],
+                    "shots_allowed_L5": side["shots_allowed_L5"],
+                    "shots_allowed_L10": side["shots_allowed_L10"],
+                    "fouls_committed_L5": side["fouls_L5"],
+                    "fouls_committed_L10": side["fouls_L10"],
+                    "fouls_drawn_L5": side["fouls_drawn_L5"],
+                    "fouls_drawn_L10": side["fouls_drawn_L10"],
+                    "opp_shots_for_L5": opponent["shots_L5"],
+                    "opp_shots_for_L10": opponent["shots_L10"],
+                    "opp_shots_allowed_L5": opponent["shots_allowed_L5"],
+                    "opp_shots_allowed_L10": opponent["shots_allowed_L10"],
+                    "is_home": is_home,
+                }
+            ]
+        )
+
+    def _team_form(self, team: str, game_date: date) -> dict[str, float]:
+        block = self.teams.get(team)
+        if block is None:
+            prior = {name: np.array([], dtype=float) for name in ("shots", "shots_against", "fouls", "fouled")}
+        else:
+            cutoff = int(np.searchsorted(block["dates"], np.datetime64(game_date), side="left"))
+            prior = {name: values[:cutoff] for name, values in block.items() if name != "dates"}
+        return {
+            "shots_L5": _tail_mean(prior["shots"], 5),
+            "shots_L10": _tail_mean(prior["shots"], 10),
+            "shots_allowed_L5": _tail_mean(prior["shots_against"], 5),
+            "shots_allowed_L10": _tail_mean(prior["shots_against"], 10),
+            "fouls_L5": _tail_mean(prior["fouls"], 5),
+            "fouls_L10": _tail_mean(prior["fouls"], 10),
+            "fouls_drawn_L5": _tail_mean(prior["fouled"], 5),
+            "fouls_drawn_L10": _tail_mean(prior["fouled"], 10),
+        }
+
+    def _referee_form(self, referee: str, game_date: date) -> tuple[float, float]:
+        block = self.referees.get(referee or "Unlisted")
+        if block is not None:
+            cutoff = int(np.searchsorted(block["dates"], np.datetime64(game_date), side="left"))
+            prior = block["totals"][:cutoff]
+            if prior.size:
+                return _tail_mean(prior, 5), _tail_mean(prior, 10)
+        fallback_cutoff = int(np.searchsorted(self._all_dates, np.datetime64(game_date), side="left"))
+        fallback_values = self._all_totals[:fallback_cutoff]
+        fallback = float(fallback_values.mean()) if fallback_values.size else 0.0
+        if np.isnan(fallback):
+            fallback = 0.0
+        return fallback, fallback
+
+
+def project_soccer_slate(
+    history: pd.DataFrame,
+    fixtures: list[tuple[str, str, str, date]],
+    artifact_dir: Path | None = None,
+) -> list[dict[str, object] | None]:
+    """Project many matches from one pass over the match history."""
+    if history.empty or not fixtures:
+        return [None for _ in fixtures]
+    index = SoccerFormIndex(history)
+    bundle = get_bundle("soccer", artifact_dir)
+    projected: list[dict[str, object] | None] = []
+    for home_team, away_team, referee, game_date in fixtures:
+        played = game_date if isinstance(game_date, date) else pd.Timestamp(game_date).date()
+        try:
+            projected.append(index.project(bundle, home_team, away_team, referee or "Unlisted", played))
+        except ValueError:
+            projected.append(None)
+    return projected
+
+
+def _tail_mean(values: np.ndarray, window: int) -> float:
+    if values.size == 0:
+        return float("nan")
+    return float(values[-window:].mean())
+
+
+def team_form(row: pd.DataFrame) -> dict[str, float | None]:
+    """L5 and L10 shot and foul averages entering the match."""
+    current = row.iloc[0]
+    form: dict[str, float | None] = {}
+    for label, column in SHOT_AND_FOUL_AVERAGES.items():
+        value = current[column]
+        form[label] = None if pd.isna(value) else float(value)
+    return form
+
+
+def referee_form(row: pd.DataFrame) -> dict[str, float | None]:
+    """Referee's prior average total fouls per game."""
+    current = row.iloc[0]
+    form: dict[str, float | None] = {}
+    for label, column in (
+        ("fouls_per_game_L5", "referee_avg_total_fouls_L5"),
+        ("fouls_per_game_L10", "referee_avg_total_fouls_L10"),
+    ):
+        value = current[column] if column in row.columns else None
+        form[label] = None if value is None or pd.isna(value) else float(value)
+    return form
+
+
+def get_bundle(sport: str, artifact_dir: Path | None = None) -> dict[str, object]:
+    """Load a saved NBA or soccer bundle."""
+    directory = artifact_dir or ARTIFACT_DIR
+    if artifact_dir is None:
+        return _load_default_bundle(sport)
+    return _read_bundle(directory / f"{sport}_models.joblib")
+
+
+@lru_cache(maxsize=2)
+def _load_default_bundle(sport: str) -> dict[str, object]:
+    return _read_bundle(ARTIFACT_DIR / f"{sport}_models.joblib")
+
+
+def _read_bundle(path: Path) -> dict[str, object]:
+    if not path.exists():
+        raise FileNotFoundError(f"trained model file was not found at {path}")
+    import joblib
+
+    bundle = joblib.load(path)
+    if not isinstance(bundle, dict) or "models" not in bundle:
+        raise FileNotFoundError(f"trained model file at {path} is unreadable")
+    return bundle
+
+
+def _predict_target(bundle: dict[str, object], target: str, row: pd.DataFrame) -> Projection:
+    models = bundle["models"]
+    if not isinstance(models, dict) or target not in models:
+        raise ValueError(f"saved models do not include {target}")
+    spec = models[target]
+    features = list(spec["features"])
+    missing = [column for column in features if column not in row.columns]
+    if missing:
+        raise ValueError(f"missing columns: {', '.join(missing)}")
+    matrix = row.loc[:, features].astype(float)
+    if matrix.isna().any().any():
+        absent = matrix.columns[matrix.isna().any()].tolist()
+        raise ValueError(f"{target} features are missing values: {', '.join(absent)}")
+    point = _nonnegative(spec["point"].predict(matrix)[0])
+    low = _nonnegative(spec["low"].predict(matrix)[0])
+    high = _nonnegative(spec["high"].predict(matrix)[0])
+    low = min(low, point)
+    high = max(high, point)
+    return Projection(
+        stat=target,
+        predicted_value=point,
+        confidence_low=low,
+        confidence_high=high,
+        model_version=str(bundle["model_version"]),
+    )
+
+
+def _nonnegative(value: object) -> float:
+    return max(0.0, float(value))

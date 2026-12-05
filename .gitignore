@@ -1,0 +1,25 @@
+# Python
+.venv/
+venv/
+backend/.venv/
+__pycache__/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.pytest_cache/
+backend/*.db
+*.pyc
+
+# Node
+node_modules/
+.next/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Env and OS
+.env
+backend/.env
+.env.local
+frontend/.env.local
+.DS_Store
+Thumbs.db
