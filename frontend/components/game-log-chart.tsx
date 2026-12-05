@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -13,6 +14,20 @@ import {
 } from "recharts";
 
 import type { GameLog } from "@/lib/types";
+
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(false);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 639px)");
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  return narrow;
+}
 
 type ChartRow = {
   label: string;
@@ -66,25 +81,39 @@ export function GameLogChart({ logs, line, stat }: { logs: GameLog[]; line: numb
     is_home: log.is_home,
   }));
 
+  const narrow = useNarrowScreen();
+  const tickInterval = narrow
+    ? rows.length > 10
+      ? 2
+      : rows.length > 6
+        ? 1
+        : 0
+    : rows.length > 16
+      ? Math.ceil(rows.length / 12)
+      : 0;
+
   if (rows.length === 0) {
     return (
-      <div className="flex h-72 items-center justify-center rounded-2xl border border-dashed border-white/10 text-sm text-zinc-500">
+      <div className="flex h-64 items-center justify-center rounded-2xl border border-dashed border-white/10 text-sm text-zinc-500 sm:h-72">
         No games match these filters.
       </div>
     );
   }
 
   return (
-    <div className="h-80 w-full">
+    <div className="h-64 w-full min-w-0 sm:h-80">
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ top: 16, right: 8, left: 0, bottom: 4 }}>
+        <BarChart data={rows} margin={{ top: 16, right: 8, left: 0, bottom: narrow ? 12 : 4 }}>
           <CartesianGrid stroke="#1f2937" vertical={false} />
           <XAxis
             dataKey="label"
-            tick={{ fill: "#a1a1aa", fontSize: 11 }}
+            tick={{ fill: "#a1a1aa", fontSize: narrow ? 10 : 11 }}
             axisLine={{ stroke: "#27272a" }}
             tickLine={false}
-            interval={rows.length > 16 ? Math.ceil(rows.length / 12) : 0}
+            interval={tickInterval}
+            angle={narrow ? -40 : 0}
+            textAnchor={narrow ? "end" : "middle"}
+            height={narrow ? 58 : 30}
           />
           <YAxis
             tick={{ fill: "#a1a1aa", fontSize: 11 }}

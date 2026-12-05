@@ -17,6 +17,30 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"];
 
+function AutoRefreshSwitch({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label="Live Auto-Refresh (60s)"
+      checked={checked}
+      onChange={(event) => onChange(event.target.checked)}
+      className="h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-white/15 bg-no-repeat transition checked:bg-emerald-400"
+      style={{
+        backgroundImage: "radial-gradient(circle at center, white 0 7px, transparent 8px)",
+        backgroundSize: "1rem 1rem",
+        backgroundPosition: checked ? "1.15rem center" : "0.15rem center",
+      }}
+    />
+  );
+}
+
 export default function Home() {
   const [tab, setTab] = useState<TabId>("nba");
   const [dataVersion, setDataVersion] = useState(0);
@@ -38,25 +62,48 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-full bg-[#070b12] text-zinc-100">
+    <div className="min-h-full overflow-x-hidden bg-[#070b12] text-zinc-100">
       <header className="border-b border-white/10 bg-[#070b12]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-3 sm:px-6">
+        <div className="sm:hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-3">
+            <Logo compact />
+            <div className="flex min-w-0 items-center gap-2">
+              <label className="inline-flex min-h-11 min-w-0 cursor-pointer items-center gap-2 text-xs font-medium text-zinc-300">
+                <AutoRefreshSwitch checked={autoRefresh} onChange={setAutoRefresh} />
+                <span className="truncate">Live Auto-Refresh (60s)</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                disabled={refreshing}
+                aria-label="Refresh Live Data"
+                className="min-h-11 shrink-0 rounded-full bg-emerald-400 px-3 text-sm font-semibold text-zinc-950 disabled:cursor-wait disabled:opacity-70"
+              >
+                {refreshing ? "…" : "Refresh"}
+              </button>
+            </div>
+          </div>
+          <nav className="flex gap-2 overflow-x-auto whitespace-nowrap px-4 pb-3" aria-label="Sports">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`min-h-[44px] shrink-0 rounded-full px-4 text-sm font-semibold ${
+                  tab === item.id ? "bg-white text-zinc-950" : "bg-white/5 text-zinc-300 hover:bg-white/10"
+                }`}
+                aria-current={tab === item.id ? "page" : undefined}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="mx-auto hidden max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-3 sm:flex sm:px-6">
           <Logo />
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-300">
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label="Live Auto-Refresh (60s)"
-                checked={autoRefresh}
-                onChange={(event) => setAutoRefresh(event.target.checked)}
-                className="h-5 w-9 cursor-pointer appearance-none rounded-full bg-white/15 bg-no-repeat transition checked:bg-emerald-400"
-                style={{
-                  backgroundImage: "radial-gradient(circle at center, white 0 7px, transparent 8px)",
-                  backgroundSize: "1rem 1rem",
-                  backgroundPosition: autoRefresh ? "1.15rem center" : "0.15rem center",
-                }}
-              />
+              <AutoRefreshSwitch checked={autoRefresh} onChange={setAutoRefresh} />
               Live Auto-Refresh (60s)
             </label>
             <button
@@ -98,7 +145,7 @@ export default function Home() {
         <p className="mx-auto max-w-6xl px-4 py-2.5 text-xs leading-5 text-amber-100 sm:px-6">{DISCLAIMER}</p>
       </div>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      <main className="mx-auto min-w-0 max-w-6xl px-4 py-6 sm:px-6">
         <div className={tab === "nba" ? undefined : "hidden"}>
           <NbaBoard dataVersion={dataVersion} />
         </div>

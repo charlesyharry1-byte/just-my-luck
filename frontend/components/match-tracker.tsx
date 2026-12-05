@@ -124,7 +124,7 @@ function NbaPropRow({
               onLine(next);
             }
           }}
-          className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm font-semibold tracking-normal text-zinc-50 normal-case"
+          className="mt-1 min-h-11 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-base font-semibold tracking-normal text-zinc-50 normal-case sm:min-h-0 sm:text-sm"
           aria-label={`${player.player} ${marketId} line`}
         />
       </label>
@@ -180,7 +180,7 @@ function NbaTracker({
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2 overflow-x-auto pb-1" aria-label="NBA games">
+      <div className="-mx-4 flex gap-2 overflow-x-auto whitespace-nowrap px-4 pb-1 sm:mx-0 sm:px-0" aria-label="NBA games">
         {games.map((game) => (
           <GameChip key={game.game_id} game={game} active={game.game_id === selected.game_id} onSelect={() => setGameId(game.game_id)} />
         ))}
@@ -192,13 +192,13 @@ function NbaTracker({
           </h2>
           <p className="text-sm text-zinc-400">{selected.status_text}</p>
         </div>
-        <div className="flex flex-wrap gap-1 rounded-full bg-white/5 p-1" role="tablist" aria-label="Prop market">
+        <div className="flex max-w-full gap-1 overflow-x-auto whitespace-nowrap rounded-full bg-white/5 p-1 sm:flex-wrap sm:overflow-visible sm:whitespace-normal" role="tablist" aria-label="Prop market">
           {TRACKER_MARKETS.map((stat) => (
             <button
               key={stat}
               type="button"
               onClick={() => setMarketId(stat)}
-              className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+              className={`min-h-11 shrink-0 rounded-full px-3 text-xs font-semibold sm:min-h-0 sm:py-1.5 ${
                 marketId === stat ? "bg-white text-zinc-950" : "text-zinc-300 hover:bg-white/10"
               }`}
               aria-pressed={marketId === stat}
@@ -239,7 +239,7 @@ function GameChip({ game, active, onSelect }: { game: NbaTrackerGame; active: bo
     <button
       type="button"
       onClick={onSelect}
-      className={`min-w-40 shrink-0 rounded-2xl border px-3 py-2 text-left ${
+      className={`min-h-11 min-w-40 shrink-0 rounded-2xl border px-3 py-2 text-left whitespace-normal ${
         active ? "border-emerald-300/60 bg-emerald-400/10" : "border-white/10 bg-[#0c1219] hover:bg-white/5"
       }`}
       aria-pressed={active}
@@ -301,7 +301,7 @@ function EventVisualizer({
 
   return (
     <div className="relative rounded-2xl border border-white/10 bg-[#0c1219] p-3">
-      <div className="mb-2 flex flex-wrap gap-3 px-2 text-[11px] text-zinc-400">
+      <div className="mb-2 flex flex-wrap gap-x-3 gap-y-2 px-2 text-[11px] text-zinc-400">
         <span className="font-semibold text-zinc-200">
           {detail.home_team} top · {detail.away_team} bottom
         </span>
@@ -318,7 +318,8 @@ function EventVisualizer({
           <span className="inline-block h-0 w-0 border-x-[5px] border-b-[8px] border-x-transparent border-b-rose-400" /> Card fouls
         </span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" role="img" aria-label="Match event timeline from 0 to 90 plus">
+      <div className="overflow-x-auto overscroll-x-contain">
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-auto min-w-[520px] w-full" role="img" aria-label="Match event timeline from 0 to 90 plus">
         <text x={8} y={82} fill="#a1a1aa" fontSize="11">
           Home
         </text>
@@ -352,6 +353,7 @@ function EventVisualizer({
           />
         ))}
       </svg>
+      </div>
       {active ? <EventTooltip event={active} /> : null}
       {detail.events.length === 0 ? (
         <p className="px-2 pb-2 text-sm text-zinc-400">
@@ -403,8 +405,9 @@ function EventMarker({
         }
       }}
       onClick={() => onPin(event.id)}
-      className="cursor-pointer outline-none"
+      className="cursor-pointer touch-manipulation outline-none"
     >
+      <circle cx={x} cy={y} r={16} fill="transparent" />
       {shot && event.event_type === "goal" ? (
         <polygon points={starPoints(x, y, 8, 3.4)} fill={shotColor} stroke={active ? "#ffffff" : "transparent"} strokeWidth={1.2} />
       ) : null}
@@ -523,13 +526,13 @@ function SoccerTracker({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <label className="flex min-w-52 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+        <label className="flex w-full flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase sm:w-auto sm:min-w-52">
           Competition
           <select
             value={competition}
             onChange={(event) => setCompetition(event.target.value as SoccerCompetitionId)}
-            className="rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-sm font-medium tracking-normal text-zinc-100 normal-case"
+            className="min-h-11 rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-base font-medium tracking-normal text-zinc-100 normal-case sm:min-h-0 sm:text-sm"
           >
             {SOCCER_COMPETITIONS.map((option) => (
               <option key={option.id} value={option.id}>
@@ -542,7 +545,7 @@ function SoccerTracker({
           {visible.length} of {matches.length} matches
         </p>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1" aria-label="Soccer matches">
+      <div className="-mx-4 flex gap-2 overflow-x-auto whitespace-nowrap px-4 pb-1 sm:mx-0 sm:px-0" aria-label="Soccer matches">
         {visible.map((match) => {
           const active = detail?.match_id === match.match_id;
           const minute = active ? detail?.minute_label : null;
@@ -551,7 +554,7 @@ function SoccerTracker({
               key={match.match_id}
               type="button"
               onClick={() => onSelect(match.match_id)}
-              className={`min-w-52 shrink-0 rounded-2xl border px-3 py-2 text-left ${
+              className={`min-h-11 min-w-52 shrink-0 rounded-2xl border px-3 py-2 text-left whitespace-normal ${
                 active ? "border-emerald-300/60 bg-emerald-400/10" : "border-white/10 bg-[#0c1219] hover:bg-white/5"
               }`}
               aria-pressed={active}
@@ -581,14 +584,14 @@ function SoccerTracker({
             </p>
             {detail.message ? <p className="mt-2 text-sm text-amber-100">{detail.message}</p> : null}
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <ProgressCard label="Combined Shots" current={detail.combined_shots} projected={detail.projections?.combined_shots.predicted_value ?? null} />
             <ProgressCard label="Combined Fouls" current={detail.combined_fouls} projected={detail.projections?.combined_fouls.predicted_value ?? null} />
             <ProgressCard label="Home Shots" current={detail.home_shots} projected={detail.projections?.home_team_shots.predicted_value ?? null} />
             <ProgressCard label="Away Shots" current={detail.away_shots} projected={detail.projections?.away_team_shots.predicted_value ?? null} />
           </div>
           <EventVisualizer detail={detail} activeId={activeId} onActive={setActiveId} />
-          <div className="h-64 rounded-2xl border border-white/10 bg-[#0c1219] p-3">
+          <div className="h-64 min-w-0 rounded-2xl border border-white/10 bg-[#0c1219] p-3">
             <p className="px-2 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Cumulative shots and fouls</p>
             <ResponsiveContainer width="100%" height="90%">
               <AreaChart data={detail.series} margin={{ top: 16, right: 12, left: 0, bottom: 0 }}>
@@ -712,9 +715,9 @@ export function MatchTracker({ autoRefresh = false, dataVersion = 0 }: { autoRef
   const updatedLabel = useMemo(() => (autoRefresh ? "Auto-refresh is on · every 60s" : "Auto-refresh is off"), [autoRefresh]);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex gap-1 rounded-full bg-white/5 p-1" role="tablist" aria-label="Tracker sport">
+    <div className="min-w-0 space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-full bg-white/5 p-1 sm:overflow-visible" role="tablist" aria-label="Tracker sport">
           {(
             [
               ["nba", "NBA Games"],
@@ -725,7 +728,7 @@ export function MatchTracker({ autoRefresh = false, dataVersion = 0 }: { autoRef
               key={id}
               type="button"
               onClick={() => setSport(id)}
-              className={`rounded-full px-3 py-1.5 text-sm font-semibold ${
+              className={`min-h-11 shrink-0 rounded-full px-3 text-sm font-semibold sm:min-h-0 sm:py-1.5 ${
                 sport === id ? "bg-white text-zinc-950" : "text-zinc-300 hover:bg-white/10"
               }`}
               aria-pressed={sport === id}

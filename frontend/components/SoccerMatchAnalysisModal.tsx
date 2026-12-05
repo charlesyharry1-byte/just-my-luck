@@ -96,7 +96,7 @@ export function SoccerMatchAnalysisModal({
   ].filter((item): item is Projection => item != null);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-stretch sm:justify-end">
       <button
         type="button"
         className="absolute inset-0 bg-black/60"
@@ -107,12 +107,12 @@ export function SoccerMatchAnalysisModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="deep-analysis-title"
-        className="relative flex h-full w-full max-w-3xl flex-col overflow-y-auto border-l border-white/10 bg-[#0c1219] shadow-2xl"
+        className="relative flex h-[92vh] w-full flex-col overflow-y-auto rounded-t-2xl border border-white/10 bg-[#0c1219] shadow-2xl sm:h-full sm:max-w-3xl sm:rounded-none sm:border-y-0 sm:border-r-0 sm:border-l"
       >
-        <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-white/10 bg-[#0c1219]/95 px-5 py-4 backdrop-blur">
-          <div>
+        <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-white/10 bg-[#0c1219]/95 px-4 py-3 backdrop-blur sm:px-5 sm:py-4">
+          <div className="min-w-0">
             <p className="text-[11px] tracking-wide text-zinc-500 uppercase">Deep Match Analysis</p>
-            <h2 id="deep-analysis-title" className="mt-1 text-xl font-semibold text-zinc-50">
+            <h2 id="deep-analysis-title" className="mt-1 text-lg font-semibold text-zinc-50 sm:text-xl">
               {displayText(match.home_team)} vs {displayText(match.away_team)}
             </h2>
             <p className="mt-1 text-xs text-zinc-400">
@@ -123,13 +123,13 @@ export function SoccerMatchAnalysisModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-semibold text-zinc-100 hover:bg-white/15"
+            className="min-h-11 shrink-0 rounded-full bg-white/10 px-3 text-sm font-semibold text-zinc-100 hover:bg-white/15 sm:min-h-0 sm:py-1.5"
           >
             Close
           </button>
         </header>
 
-        <div className="space-y-6 px-5 py-5">
+        <div className="space-y-6 px-4 py-5 sm:px-5">
           {error ? (
             <p className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200" role="alert">
               {error}
@@ -146,12 +146,12 @@ export function SoccerMatchAnalysisModal({
             <>
               <section>
                 <h3 className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">Tactical matchup</h3>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <FormationCard team={home} fallbackName={match.home_team} label="Home" />
                   <FormationCard team={away} fallbackName={match.away_team} label="Away" />
                 </div>
                 {projectionTiles.length > 0 ? (
-                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {projectionTiles.map((projection) => (
                       <div key={`${projection.stat}-${projection.label}`} className="rounded-xl border border-white/10 bg-black/25 p-3">
                         <p className="text-[11px] tracking-wide text-zinc-500 uppercase">{projection.label ?? projection.stat}</p>
@@ -167,16 +167,17 @@ export function SoccerMatchAnalysisModal({
 
               <section>
                 <h3 className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">Squad availability</h3>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <AvailabilityCard team={home} fallbackName={match.home_team} />
                   <AvailabilityCard team={away} fallbackName={match.away_team} />
                 </div>
               </section>
 
               <section>
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                   <h3 className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">Team form</h3>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:overflow-visible sm:px-0">
+                    <div className="flex w-max gap-1.5 whitespace-nowrap sm:w-auto sm:flex-wrap sm:whitespace-normal">
                     {(
                       [
                         ["home", match.home_team ?? "Home Team"],
@@ -187,7 +188,7 @@ export function SoccerMatchAnalysisModal({
                         key={id}
                         type="button"
                         onClick={() => setSide(id)}
-                        className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                        className={`min-h-11 shrink-0 rounded-full px-3 text-xs font-semibold sm:min-h-0 sm:py-1.5 ${
                           side === id ? "bg-white text-zinc-950" : "bg-white/10 text-zinc-300 hover:bg-white/15"
                         }`}
                       >
@@ -199,13 +200,14 @@ export function SoccerMatchAnalysisModal({
                         key={size}
                         type="button"
                         onClick={() => setWindowSize(size)}
-                        className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                        className={`min-h-11 shrink-0 rounded-full px-3 text-xs font-semibold sm:min-h-0 sm:py-1.5 ${
                           windowSize === size ? "bg-emerald-400 text-zinc-950" : "bg-white/10 text-zinc-300 hover:bg-white/15"
                         }`}
                       >
                         Last {size}
                       </button>
                     ))}
+                    </div>
                   </div>
                 </div>
                 <FormTable games={games} />
@@ -312,8 +314,8 @@ function FormTable({ games }: { games: SoccerRecentGame[] }) {
     return <p className="mt-3 text-sm text-zinc-400">No completed matches in this window yet.</p>;
   }
   return (
-    <div className="mt-3 overflow-x-auto rounded-2xl border border-white/10">
-      <table className="min-w-full text-left text-sm">
+    <div className="mt-3 overflow-x-auto overscroll-x-contain rounded-2xl border border-white/10">
+      <table className="min-w-[640px] text-left text-sm">
         <thead className="bg-white/5 text-[11px] tracking-wide text-zinc-500 uppercase">
           <tr>
             <th className="px-3 py-2 font-medium">Date</th>

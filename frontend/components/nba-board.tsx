@@ -167,13 +167,13 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
   return (
     <div className="space-y-5">
       <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-        <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-          <label className="flex min-w-56 flex-1 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:flex xl:items-end xl:justify-between">
+          <label className="flex min-w-0 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase sm:col-span-2 xl:min-w-56 xl:flex-1">
             Player
             <select
               value={playerId}
               onChange={(event) => changePlayer(event.target.value)}
-              className="rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2.5 text-sm font-medium tracking-normal text-zinc-100 normal-case"
+              className="min-h-11 rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2.5 text-base font-medium tracking-normal text-zinc-100 normal-case sm:min-h-0 sm:text-sm"
             >
               {players.map((player) => (
                 <option key={player.player_id} value={player.player_id}>
@@ -184,33 +184,35 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
             </select>
           </label>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
             <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">Stat market</span>
-            <div className="flex flex-wrap gap-1.5">
-              {STATS.map((market) => (
-                <button
-                  key={market}
-                  type="button"
-                  onClick={() => changeStat(market)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
-                    stat === market ? "bg-emerald-400 text-zinc-950" : "bg-white/5 text-zinc-300 hover:bg-white/10"
-                  }`}
-                >
-                  {market}
-                </button>
-              ))}
+            <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:overflow-visible sm:px-0">
+              <div className="flex w-max min-w-full gap-1.5 whitespace-nowrap sm:w-auto sm:flex-wrap sm:whitespace-normal">
+                {STATS.map((market) => (
+                  <button
+                    key={market}
+                    type="button"
+                    onClick={() => changeStat(market)}
+                    className={`min-h-11 shrink-0 rounded-full px-3 text-xs font-semibold sm:min-h-0 sm:py-1.5 ${
+                      stat === market ? "bg-emerald-400 text-zinc-950" : "bg-white/5 text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {market}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end">
-          <div className="flex flex-col gap-1.5">
+        <div className="mt-4 grid grid-cols-1 gap-3 min-[400px]:grid-cols-2 lg:flex lg:flex-row lg:flex-wrap lg:items-end lg:gap-4">
+          <div className="flex flex-col gap-1.5 min-[400px]:col-span-2">
             <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">Target line</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => nudgeLine(-0.5)}
-                className="h-10 w-10 rounded-xl border border-white/10 bg-white/5 text-lg text-zinc-100 hover:bg-white/10"
+                className="h-11 w-11 rounded-xl border border-white/10 bg-white/5 text-lg text-zinc-100 hover:bg-white/10 sm:h-10 sm:w-10"
                 aria-label="Decrease target line"
               >
                 −
@@ -221,13 +223,13 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
                 min="0"
                 value={line ?? ""}
                 onChange={(event) => editLine(event.target.value)}
-                className="h-10 w-24 rounded-xl border border-white/10 bg-[#0c1219] px-3 text-center text-sm font-semibold text-zinc-100"
+                className="h-11 w-24 rounded-xl border border-white/10 bg-[#0c1219] px-3 text-center text-base font-semibold text-zinc-100 sm:h-10 sm:text-sm"
                 aria-label="Target line"
               />
               <button
                 type="button"
                 onClick={() => nudgeLine(0.5)}
-                className="h-10 w-10 rounded-xl border border-white/10 bg-white/5 text-lg text-zinc-100 hover:bg-white/10"
+                className="h-11 w-11 rounded-xl border border-white/10 bg-white/5 text-lg text-zinc-100 hover:bg-white/10 sm:h-10 sm:w-10"
                 aria-label="Increase target line"
               >
                 +
@@ -235,29 +237,31 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5 min-[400px]:col-span-2">
             <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">Lookback</span>
-            <div className="flex gap-1.5">
-              {LOOKBACKS.map((window) => (
-                <button
-                  key={window.id}
-                  type="button"
-                  onClick={() => setLookback(window.id)}
-                  className={`rounded-xl px-3 py-2 text-xs font-semibold ${
-                    lookback === window.id
-                      ? "bg-white text-zinc-950"
-                      : "bg-white/5 text-zinc-300 hover:bg-white/10"
-                  }`}
-                >
-                  {window.label}
-                </button>
-              ))}
+            <div className="-mx-4 overflow-x-auto px-4 lg:mx-0 lg:overflow-visible lg:px-0">
+              <div className="flex w-max gap-1.5 whitespace-nowrap lg:w-auto">
+                {LOOKBACKS.map((window) => (
+                  <button
+                    key={window.id}
+                    type="button"
+                    onClick={() => setLookback(window.id)}
+                    className={`min-h-11 shrink-0 rounded-xl px-3 text-xs font-semibold sm:min-h-0 sm:py-2 ${
+                      lookback === window.id
+                        ? "bg-white text-zinc-950"
+                        : "bg-white/5 text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {window.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5 min-[400px]:col-span-2">
             <span className="text-xs font-medium tracking-wide text-zinc-400 uppercase">Location</span>
-            <div className="flex gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5 lg:flex">
               {(
                 [
                   ["all", "All"],
@@ -269,7 +273,7 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
                   key={id}
                   type="button"
                   onClick={() => setVenue(id)}
-                  className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+                  className={`min-h-11 rounded-xl px-3 text-xs font-semibold sm:min-h-0 sm:py-2 ${
                     venue === id ? "bg-sky-400 text-zinc-950" : "bg-white/5 text-zinc-300 hover:bg-white/10"
                   }`}
                 >
@@ -282,7 +286,7 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
           <button
             type="button"
             onClick={() => setExcludeBlowouts((current) => !current)}
-            className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+            className={`min-h-11 rounded-xl px-3 text-xs font-semibold sm:min-h-0 sm:py-2 ${
               excludeBlowouts ? "bg-amber-300 text-zinc-950" : "bg-white/5 text-zinc-300 hover:bg-white/10"
             }`}
             aria-pressed={excludeBlowouts}
@@ -290,12 +294,12 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
             Exclude blowouts
           </button>
 
-          <label className="flex min-w-48 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase">
+          <label className="flex min-w-0 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase min-[400px]:col-span-1 lg:min-w-48">
             Without teammate
             <select
               value={withoutPlayer}
               onChange={(event) => setWithoutPlayer(event.target.value)}
-              className="rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-sm font-medium tracking-normal text-zinc-100 normal-case"
+              className="min-h-11 rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-base font-medium tracking-normal text-zinc-100 normal-case sm:min-h-0 sm:text-sm"
             >
               <option value="">Any lineup</option>
               {teammates.map((teammate) => (

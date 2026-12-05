@@ -86,7 +86,7 @@ function LiveCounts({ match }: { match: SoccerMatch }) {
     return null;
   }
   return (
-    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
       <p className="rounded-xl bg-white/5 px-3 py-2 text-sm text-zinc-200">
         <span className="font-medium text-zinc-50">{displayText(match?.home_team)}</span>
         <span className="mx-2 text-zinc-500">·</span>
@@ -117,10 +117,10 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
   const showScore = status !== "Scheduled";
   return (
     <article
-      className="cursor-pointer rounded-2xl border border-white/10 bg-[#0c1219] p-5 transition hover:border-emerald-400/40 hover:bg-[#101820]"
+      className="cursor-pointer rounded-2xl border border-white/10 bg-[#0c1219] p-4 transition hover:border-emerald-400/40 hover:bg-[#101820] sm:p-5"
       onClick={onOpen}
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
+      <header className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
         <div>
           <p className="flex flex-wrap items-center gap-2 text-xs tracking-wide text-zinc-500 uppercase">
             <span>{displayText(match?.competition_label || match?.competition_name || match?.competition)}</span>
@@ -155,7 +155,7 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
       {predictions.length > 0 ? (
         <>
           <p className="mt-4 text-[11px] tracking-wide text-zinc-500 uppercase">Pre-match model projection</p>
-          <div className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
             {predictions.map((projection, index) => (
               <PredictionTile key={`${projection?.stat ?? "stat"}-${projection?.label ?? index}`} projection={projection} />
             ))}
@@ -165,18 +165,18 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
         <p className="mt-4 text-sm text-zinc-400">Pre-match projection unavailable for this fixture.</p>
       )}
 
-      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+      <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <FormBlock title={match?.home_team ?? "-"} averages={match?.home_averages} />
         <FormBlock title={match?.away_team ?? "-"} averages={match?.away_averages} />
       </div>
-      <div className="mt-4 flex justify-end">
+      <div className="mt-4 flex sm:justify-end">
         <button
           type="button"
           onClick={(event) => {
             event.stopPropagation();
             onOpen();
           }}
-          className="inline-flex items-center rounded-full bg-emerald-400 px-3 py-1.5 text-sm font-semibold text-zinc-950 hover:bg-emerald-300"
+          className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-emerald-400 px-3 text-sm font-semibold text-zinc-950 hover:bg-emerald-300 sm:min-h-0 sm:w-auto sm:py-1.5"
         >
           Deep Analysis →
         </button>
@@ -291,17 +291,17 @@ export function SoccerBoard({ dataVersion = 0 }: { dataVersion?: number }) {
 
       {payload ? (
         <>
-          <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
             <p className="text-sm text-zinc-400">
               {displayText(payload.game_date)} · {visible.length} of {matches.length} fixtures
               {payload.model_version ? ` · model ${payload.model_version}` : ""}
             </p>
-            <label className="flex min-w-52 flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase">
+            <label className="flex w-full flex-col gap-1.5 text-xs font-medium tracking-wide text-zinc-400 uppercase sm:w-auto sm:min-w-52">
               Competition
               <select
                 value={competition}
                 onChange={(event) => setCompetition(event.target.value as SoccerCompetitionId)}
-                className="rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-sm font-medium tracking-normal text-zinc-100 normal-case"
+                className="min-h-11 rounded-xl border border-white/10 bg-[#0c1219] px-3 py-2 text-base font-medium tracking-normal text-zinc-100 normal-case sm:min-h-0 sm:text-sm"
               >
                 {SOCCER_COMPETITIONS.map((option) => (
                   <option key={option.id} value={option.id}>
@@ -314,13 +314,15 @@ export function SoccerBoard({ dataVersion = 0 }: { dataVersion?: number }) {
           {visible.length === 0 ? (
             <EmptyState label={selected?.label ?? "this competition"} syncing={syncing} onSync={() => void syncSoccer()} />
           ) : (
-            visible.map((match, index) => (
-              <MatchCard
-                key={match?.match_id || `${match?.competition ?? "match"}-${match?.home_team ?? index}-${match?.away_team ?? ""}-${match?.game_date ?? ""}`}
-                match={match}
-                onOpen={() => setSelectedMatch(match)}
-              />
-            ))
+            <div className="grid grid-cols-1 gap-4">
+              {visible.map((match, index) => (
+                <MatchCard
+                  key={match?.match_id || `${match?.competition ?? "match"}-${match?.home_team ?? index}-${match?.away_team ?? ""}-${match?.game_date ?? ""}`}
+                  match={match}
+                  onOpen={() => setSelectedMatch(match)}
+                />
+              ))}
+            </div>
           )}
           {payload.disclaimer ? <p className="text-xs leading-5 text-zinc-500">{payload.disclaimer}</p> : null}
           {selectedMatch ? (
