@@ -167,6 +167,48 @@ def test_trained_models_predict_ordered_intervals(tmp_path) -> None:
     assert soccer["referee_averages"]["fouls_per_game_L5"] is not None
     assert (tmp_path / "nba_models.joblib").exists()
     assert (tmp_path / "soccer_models.joblib").exists()
+    import joblib
+
+    point_model = joblib.load(tmp_path / "nba_models.joblib")["models"]["PTS"]["point"]
+    assert point_model.n_jobs == 1
+    assert point_model.max_depth == 4
+
+    missing = tmp_path / "no-models"
+    missing.mkdir()
+    fallback, _context = project_nba_stat(
+        player_logs,
+        team_games,
+        "Nikola Jokic",
+        "PTS",
+        game_date=TODAY,
+        is_home=True,
+        opponent="NYK",
+        artifact_dir=missing,
+    )
+    from ml.train_models import build_nba_upcoming_row
+
+    upcoming = build_nba_upcoming_row(
+        player_logs,
+        team_games,
+        player="Nikola Jokic",
+        game_date=TODAY,
+        is_home=True,
+        opponent="NYK",
+    )
+    expected = 0.6 * float(upcoming.iloc[0]["PTS_L5"]) + 0.4 * float(upcoming.iloc[0]["PTS_L10"])
+    assert fallback.model_version == "weighted-l5-l10"
+    assert fallback.predicted_value == pytest.approx(expected)
+    assert fallback.confidence_low <= fallback.predicted_value <= fallback.confidence_high
+    soccer_fallback = project_soccer_match(
+        matches,
+        home_team="Arsenal",
+        away_team="Chelsea",
+        referee=referee,
+        game_date=TODAY,
+        artifact_dir=missing,
+    )
+    assert soccer_fallback["model_version"] == "weighted-l5-l10"
+    assert soccer_fallback["predictions"]["home_team_shots"].predicted_value > 0
 
 
 def _defense_sample() -> tuple[pd.DataFrame, pd.DataFrame]:

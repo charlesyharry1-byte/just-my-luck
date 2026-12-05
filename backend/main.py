@@ -5,10 +5,10 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _sync_lock = threading.Lock()
 is_syncing = False
+last_sync_time: str | None = None
 
 SOCCER_LABELS = {
     "combined_shots": "Combined Total Shots",
@@ -301,24 +302,27 @@ def soccer_live_tracker(match_id: str, db: Session = Depends(get_db)) -> dict[st
 
 
 @app.post("/api/sync/refresh")
-def sync_refresh(
-    background_tasks: BackgroundTasks,
-    sport: str = Query("all", description="all, nba, or soccer"),
-) -> dict[str, object]:
-    """Queue a live sync and model retrain, then return before Render's proxy timeout."""
+def sync_refresh(sport: str = Query("all", description="all, nba, or soccer")) -> dict[str, str]:
+    """Start a sync on a daemon thread and return before Render's proxy timeout."""
     if sport not in {"all", "nba", "soccer"}:
         raise HTTPException(status_code=422, detail="sport must be all, nba, or soccer")
-    if not _begin_sync():
-        return {"status": "already_running", "is_syncing": True, "sport": sport}
-    background_tasks.add_task(run_sync_job, sport)
-    return {"status": "started", "is_syncing": True, "sport": sport}
+    if _begin_sync():
+        threading.Thread(target=run_sync_job, args=(sport,), name="live-sync", daemon=True).start()
+    return {"status": "syncing"}
 
 
 @app.get("/api/sync/status")
-def sync_status() -> dict[str, bool]:
-    """Report whether a background sync and model training run is in progress."""
+def sync_status() -> dict[str, object]:
+    """Report the background sync flag, the last finish time, and stored row counts."""
     with _sync_lock:
-        return {"is_syncing": is_syncing}
+        syncing = is_syncing
+        last_sync = last_sync_time
+    return {
+        "is_syncing": syncing,
+        "last_sync": last_sync,
+        "nba_rows": _count_rows("nba_player_games"),
+        "soccer_rows": _count_rows("soccer_matches"),
+    }
 
 
 def start_background_sync(sport: str) -> bool:
@@ -349,9 +353,10 @@ def _begin_sync() -> bool:
 
 
 def _finish_sync() -> None:
-    global is_syncing
+    global is_syncing, last_sync_time
     with _sync_lock:
         is_syncing = False
+        last_sync_time = datetime.now(timezone.utc).isoformat()
 
 
 def _history_empty() -> bool:

@@ -349,7 +349,7 @@ def soccer_upcoming_frames(
 
 def train_all(
     artifact_dir: Path | None = None,
-    n_estimators: int = 80,
+    n_estimators: int = 40,
     player_logs: pd.DataFrame | None = None,
     team_games: pd.DataFrame | None = None,
     matches: pd.DataFrame | None = None,
@@ -376,7 +376,7 @@ def train_nba_models(
     player_logs: pd.DataFrame,
     team_games: pd.DataFrame,
     artifact_dir: Path | None = None,
-    n_estimators: int = 80,
+    n_estimators: int = 40,
 ) -> list[MetricReport]:
     """Fit PTS, REB, AST, and 3PM regressors plus 15th and 85th percentile models."""
     featured = build_nba_feature_frame(player_logs, team_games)
@@ -429,7 +429,7 @@ def train_nba_models(
 def train_soccer_models(
     matches: pd.DataFrame,
     artifact_dir: Path | None = None,
-    n_estimators: int = 80,
+    n_estimators: int = 40,
 ) -> list[MetricReport]:
     """Fit combined shots, combined fouls, and team shots models."""
     featured = add_soccer_rolling_averages(matches)
@@ -692,6 +692,7 @@ def _fit_regressor(
     params: dict[str, object] = {
         "n_estimators": n_estimators,
         "learning_rate": 0.08,
+        "max_depth": 4,
         "num_leaves": 15,
         "min_child_samples": 5,
         "subsample": 0.9,

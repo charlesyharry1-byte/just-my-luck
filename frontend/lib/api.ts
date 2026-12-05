@@ -84,10 +84,38 @@ export async function fetchPlayerDetail(
   return response.json() as Promise<NbaDetail>;
 }
 
+export type SyncStatus = {
+  is_syncing: boolean;
+  last_sync: string | null;
+  nba_rows: number;
+  soccer_rows: number;
+};
+
+const SYNC_POLL_MS = 4000;
+
+export async function fetchSyncStatus(signal?: AbortSignal): Promise<SyncStatus> {
+  const response = await fetchApi("/api/sync/status", { signal });
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+  return response.json() as Promise<SyncStatus>;
+}
+
 export async function refreshLiveData(sport: "all" | "nba" | "soccer" = "all"): Promise<void> {
   const response = await fetchApi(`/api/sync/refresh?sport=${sport}`, { method: "POST" });
   if (!response.ok) {
     throw new Error(await readError(response));
+  }
+  const deadline = Date.now() + 12 * 60 * 1000;
+  for (;;) {
+    const status = await fetchSyncStatus();
+    if (!status.is_syncing) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error("Live sync is still running. Refresh again in a moment.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, SYNC_POLL_MS));
   }
 }
 

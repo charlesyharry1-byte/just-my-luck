@@ -22,6 +22,10 @@ from ml.train_models import (
     soccer_upcoming_frames,
 )
 
+FALLBACK_MODEL_VERSION = "weighted-l5-l10"
+L5_WEIGHT = 0.6
+L10_WEIGHT = 0.4
+
 SHOT_AND_FOUL_AVERAGES: dict[str, str] = {
     "shots_L5": "shots_for_L5",
     "shots_L10": "shots_for_L10",
@@ -65,8 +69,8 @@ def project_nba_stat(
         is_home=is_home,
         opponent=opponent,
     )
-    bundle = get_bundle("nba", artifact_dir)
-    projection = project_nba_from_row(row, stat, bundle)
+    bundle = _bundle_or_none("nba", artifact_dir)
+    projection = project_nba_from_rolling(row, stat) if bundle is None else project_nba_from_row(row, stat, bundle)
     context = {
         "opponent": str(row.iloc[0]["opponent"]),
         "is_home": bool(int(row.iloc[0]["is_home"])),
@@ -94,6 +98,24 @@ def project_nba_from_row(row: pd.DataFrame, stat: str, bundle: dict[str, object]
     return _predict_target(bundle, stat_key, row)
 
 
+def project_nba_from_rolling(row: pd.DataFrame, stat: str) -> Projection:
+    """Project a stat from the weighted L5 and L10 averages already on the feature row."""
+    stat_key = stat.upper()
+    if stat_key in NBA_COMBOS:
+        parts = [project_nba_from_rolling(row, part) for part in NBA_COMBOS[stat_key]]
+        return Projection(
+            stat=stat_key,
+            predicted_value=sum(part.predicted_value for part in parts),
+            confidence_low=sum(part.confidence_low for part in parts),
+            confidence_high=sum(part.confidence_high for part in parts),
+            model_version=FALLBACK_MODEL_VERSION,
+        )
+    if stat_key not in NBA_TARGETS:
+        known = ", ".join([*NBA_TARGETS, *NBA_COMBOS])
+        raise ValueError(f"unknown stat {stat!r}; expected one of {known}")
+    return _projection_from_windows(stat_key, _cell(row, f"{stat_key}_L5"), _cell(row, f"{stat_key}_L10"))
+
+
 def project_soccer_match(
     history: pd.DataFrame,
     *,
@@ -111,7 +133,9 @@ def project_soccer_match(
         referee,
         game_date,
     )
-    bundle = get_bundle("soccer", artifact_dir)
+    bundle = _bundle_or_none("soccer", artifact_dir)
+    if bundle is None:
+        return _soccer_rolling_payload(match_row, home_row, away_row)
     predictions = {
         "combined_shots": _predict_target(bundle, "combined_shots", match_row),
         "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
@@ -171,7 +195,7 @@ class SoccerFormIndex:
 
     def project(
         self,
-        bundle: dict[str, object],
+        bundle: dict[str, object] | None,
         home_team: str,
         away_team: str,
         referee: str,
@@ -207,6 +231,8 @@ class SoccerFormIndex:
         )
         home_row = self._team_row(home_form, away_form, is_home=1)
         away_row = self._team_row(away_form, home_form, is_home=0)
+        if not bundle or "models" not in bundle:
+            return _soccer_rolling_payload(match_row, home_row, away_row)
         predictions = {
             "combined_shots": _predict_target(bundle, "combined_shots", match_row),
             "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
@@ -284,10 +310,12 @@ def project_soccer_slate(
     artifact_dir: Path | None = None,
 ) -> list[dict[str, object] | None]:
     """Project many matches from one pass over the match history."""
-    if history.empty or not fixtures:
-        return [None for _ in fixtures]
+    if not fixtures:
+        return []
+    if history.empty:
+        return [_empty_soccer_projection() for _ in fixtures]
     index = SoccerFormIndex(history)
-    bundle = get_bundle("soccer", artifact_dir)
+    bundle = _bundle_or_none("soccer", artifact_dir)
     projected: list[dict[str, object] | None] = []
     for home_team, away_team, referee, game_date in fixtures:
         played = game_date if isinstance(game_date, date) else pd.Timestamp(game_date).date()
@@ -296,6 +324,122 @@ def project_soccer_slate(
         except ValueError:
             projected.append(None)
     return projected
+
+
+def _bundle_or_none(sport: str, artifact_dir: Path | None) -> dict[str, object] | None:
+    """Load a saved bundle, or return None when the artifact is not on disk yet."""
+    try:
+        return get_bundle(sport, artifact_dir)
+    except FileNotFoundError:
+        return None
+
+
+def _cell(row: pd.DataFrame, column: str) -> float | None:
+    if column not in row.columns or row.empty:
+        return None
+    value = row.iloc[0][column]
+    try:
+        if pd.isna(value):
+            return None
+    except TypeError:
+        pass
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number):
+        return None
+    return number
+
+
+def _weighted_l5_l10(l5: float | None, l10: float | None) -> float:
+    if l5 is None and l10 is None:
+        return 0.0
+    if l5 is None:
+        return float(l10)
+    if l10 is None:
+        return float(l5)
+    return L5_WEIGHT * l5 + L10_WEIGHT * l10
+
+
+def _projection_from_windows(stat: str, l5: float | None, l10: float | None) -> Projection:
+    point = _weighted_l5_l10(l5, l10)
+    anchors = [value for value in (l5, l10, point) if value is not None]
+    low = min(anchors) if anchors else 0.0
+    high = max(anchors) if anchors else 0.0
+    point = max(0.0, point)
+    return Projection(
+        stat=stat,
+        predicted_value=point,
+        confidence_low=max(0.0, min(low, point)),
+        confidence_high=max(high, point),
+        model_version=FALLBACK_MODEL_VERSION,
+    )
+
+
+def _sum_optional(left: float | None, right: float | None) -> float | None:
+    if left is None and right is None:
+        return None
+    return float(left or 0.0) + float(right or 0.0)
+
+
+def _soccer_rolling_payload(
+    match_row: pd.DataFrame,
+    home_row: pd.DataFrame,
+    away_row: pd.DataFrame,
+) -> dict[str, object]:
+    """Shots and fouls from each side's weighted L5/L10 form, with no saved model."""
+    predictions = {
+        "combined_shots": _projection_from_windows(
+            "combined_shots",
+            _sum_optional(_cell(match_row, "home_shots_L5"), _cell(match_row, "away_shots_L5")),
+            _sum_optional(_cell(match_row, "home_shots_L10"), _cell(match_row, "away_shots_L10")),
+        ),
+        "combined_fouls": _projection_from_windows(
+            "combined_fouls",
+            _sum_optional(_cell(match_row, "home_fouls_L5"), _cell(match_row, "away_fouls_L5")),
+            _sum_optional(_cell(match_row, "home_fouls_L10"), _cell(match_row, "away_fouls_L10")),
+        ),
+        "home_team_shots": _projection_from_windows(
+            "home_team_shots",
+            _cell(home_row, "shots_for_L5"),
+            _cell(home_row, "shots_for_L10"),
+        ),
+        "away_team_shots": _projection_from_windows(
+            "away_team_shots",
+            _cell(away_row, "shots_for_L5"),
+            _cell(away_row, "shots_for_L10"),
+        ),
+    }
+    referee_l5 = _cell(match_row, "referee_avg_total_fouls_L5")
+    referee_l10 = _cell(match_row, "referee_avg_total_fouls_L10")
+    return {
+        "predictions": predictions,
+        "home_averages": team_form(home_row),
+        "away_averages": team_form(away_row),
+        "referee_averages": {
+            "fouls_per_game_L5": referee_l5,
+            "fouls_per_game_L10": referee_l10,
+        },
+        "model_version": FALLBACK_MODEL_VERSION,
+    }
+
+
+def _empty_soccer_projection() -> dict[str, object]:
+    """A zeroed slate row used when no match history has been stored yet."""
+    zeros = _projection_from_windows("stat", None, None)
+    predictions = {
+        key: Projection(key, zeros.predicted_value, zeros.confidence_low, zeros.confidence_high, FALLBACK_MODEL_VERSION)
+        for key in ("combined_shots", "combined_fouls", "home_team_shots", "away_team_shots")
+    }
+    empty_form = {label: None for label in SHOT_AND_FOUL_AVERAGES}
+    return {
+        "predictions": predictions,
+        "home_averages": empty_form,
+        "away_averages": dict(empty_form),
+        "referee_averages": {"fouls_per_game_L5": None, "fouls_per_game_L10": None},
+        "model_version": FALLBACK_MODEL_VERSION,
+    }
 
 
 def _tail_mean(values: np.ndarray, window: int) -> float:

@@ -9,6 +9,7 @@ Live scoreboards are polled at most once every 90 seconds.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -29,7 +30,7 @@ API_FOOTBALL_BASE = "https://v3.football.api-sports.io"
 UNLISTED_REFEREE = "Unlisted"
 UPCOMING_DAYS = 7
 RECENT_FALLBACK_DAYS = 7
-ESPN_CONCURRENCY = 5
+ESPN_CONCURRENCY = 2
 REGULAR_START_RATE = 0.60
 MIN_REGULAR_SAMPLE = 3
 STARTER_LOOKBACK = 10
@@ -726,6 +727,7 @@ def sync_soccer(session: Session, today: date | None = None, *, force: bool = Fa
             used_fallback = True
         _replace_slate(session, slate, today)
         _touch_cursor(session, f"soccer-live:{provider}", "polled")
+    gc.collect()
     return {
         "provider": provider,
         "live_polled": due,
@@ -757,12 +759,87 @@ def _sync_espn(
         if live_due:
             jobs.append((competition, dates, None))
     print(f"Fetching {len(jobs)} soccer scoreboards ({dates})...", flush=True)
-    boards = _fetch_espn_boards(jobs)
     slate: list[SoccerFixture] = []
     pending: list[tuple[Competition, SoccerFixture]] = []
     pending_keys: set[str] = set()
     seen_slate: set[str] = set()
     finals_by_day: dict[tuple[str, date], list[str]] = {}
+    for batch in _competition_batches(jobs):
+        boards = _fetch_espn_boards(batch)
+        _collect_espn_boards(
+            boards,
+            today,
+            live_due,
+            cached,
+            slate,
+            pending,
+            pending_keys,
+            seen_slate,
+            finals_by_day,
+        )
+        del boards
+        gc.collect()
+
+    if live_due:
+        for fixture in slate:
+            if fixture.cache_key in pending_keys or not _needs_assigned_referee(fixture, today):
+                continue
+            competition = BY_SLUG.get(fixture.competition)
+            if competition is None:
+                continue
+            pending.append((competition, fixture))
+            pending_keys.add(fixture.cache_key)
+
+    print(f"Fetching {len(pending)} soccer match summaries...", flush=True)
+    enriched: list[SoccerFixture] = []
+    for batch in _competition_batches(pending):
+        enriched.extend(_enrich_espn(batch))
+        gc.collect()
+    added, skipped_keys = _store_completed(session, enriched, cached)
+    if live_due:
+        _backfill_espn_context(session)
+    for (slug, day), final_ids in finals_by_day.items():
+        if day >= today:
+            continue
+        resolved = all(final_id in cached or final_id in skipped_keys or final_id in added for final_id in final_ids)
+        if resolved:
+            _touch_cursor(session, _day_key("espn", slug, day), "complete")
+    if live_due:
+        slate = _overlay_live_stats(slate, enriched)
+    return slate, len(added), len(skipped_keys)
+
+
+def _competition_batches(items: list[Any]) -> list[list[Any]]:
+    """Group scoreboard or summary jobs so only two competitions are in memory."""
+    grouped: dict[str, list[Any]] = {}
+    order: list[str] = []
+    for item in items:
+        slug = item[0].slug
+        if slug not in grouped:
+            order.append(slug)
+            grouped[slug] = []
+        grouped[slug].append(item)
+    batches: list[list[Any]] = []
+    for index in range(0, len(order), ESPN_CONCURRENCY):
+        batch: list[Any] = []
+        for slug in order[index : index + ESPN_CONCURRENCY]:
+            batch.extend(grouped[slug])
+        batches.append(batch)
+    return batches
+
+
+def _collect_espn_boards(
+    boards: list[tuple[Competition, date | None, list[dict[str, Any]] | None]],
+    today: date,
+    live_due: bool,
+    cached: set[str],
+    slate: list[SoccerFixture],
+    pending: list[tuple[Competition, SoccerFixture]],
+    pending_keys: set[str],
+    seen_slate: set[str],
+    finals_by_day: dict[tuple[str, date], list[str]],
+) -> None:
+    """Fold one batch of scoreboards into the slate and the summary queue."""
     for competition, anchor, events in boards:
         if events is None:
             continue
@@ -786,31 +863,6 @@ def _sync_espn(
             pending_keys.add(fixture.cache_key)
         if anchor is not None and (competition.slug, anchor) not in finals_by_day:
             finals_by_day[(competition.slug, anchor)] = []
-
-    if live_due:
-        for fixture in slate:
-            if fixture.cache_key in pending_keys or not _needs_assigned_referee(fixture, today):
-                continue
-            competition = BY_SLUG.get(fixture.competition)
-            if competition is None:
-                continue
-            pending.append((competition, fixture))
-            pending_keys.add(fixture.cache_key)
-
-    print(f"Fetching {len(pending)} soccer match summaries...", flush=True)
-    enriched = _enrich_espn(pending)
-    added, skipped_keys = _store_completed(session, enriched, cached)
-    if live_due:
-        _backfill_espn_context(session)
-    for (slug, day), final_ids in finals_by_day.items():
-        if day >= today:
-            continue
-        resolved = all(final_id in cached or final_id in skipped_keys or final_id in added for final_id in final_ids)
-        if resolved:
-            _touch_cursor(session, _day_key("espn", slug, day), "complete")
-    if live_due:
-        slate = _overlay_live_stats(slate, enriched)
-    return slate, len(added), len(skipped_keys)
 
 
 def _sync_api_football(
@@ -840,7 +892,8 @@ def _sync_api_football(
             if response.status_code == 204:
                 continue
             response.raise_for_status()
-            for item in (response.json().get("response") or []):
+            payload = response.json()
+            for item in (payload.get("response") or []):
                 league_id = int((item.get("league") or {}).get("id") or competition.api_football_id)
                 comp = BY_API_ID.get(league_id, competition)
                 fixture = parse_api_fixture(comp, item)
@@ -853,6 +906,8 @@ def _sync_api_football(
                     pending.append(fixture)
                 elif fixture.status == "Live" and live_due:
                     pending.append(fixture)
+            del payload
+            gc.collect()
         enriched = _enrich_api(client, pending)
         if live_due:
             slate = _overlay_live_stats(slate, enriched)

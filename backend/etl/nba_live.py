@@ -9,6 +9,7 @@ public NBA injuries JSON so the Without Teammate filter can list real players.
 
 from __future__ import annotations
 
+import gc
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 NBA_API_TIMEOUT = 8
 ESPN_TIMEOUT = 20.0
-ESPN_HISTORY_DAYS = 21
+ESPN_HISTORY_DAYS = 10
 MIN_ROTATION_GAMES = 5
 MIN_ROTATION_MINUTES = 12.0
 ABSENCE_WINDOW_DAYS = 30
@@ -311,7 +312,7 @@ def fetch_espn_scoreboard_games(
     """Return one slate from ESPN in the same shape as the NBA live scoreboard.
 
     `day=None` asks ESPN for the current NBA day. A date asks for that slate,
-    which is how the historical sync walks the last 21 days.
+    which is how the historical sync walks the last 10 days.
     """
     owns_client = client is None
     http = client or _espn_client()
@@ -391,9 +392,14 @@ def fetch_espn_season_frames(
         players, teams = espn_summary_to_log_rows(summary, slate)
         player_records.extend(players)
         team_records.extend(teams)
+    del summaries
     if not player_records or not team_records:
+        gc.collect()
         raise NbaSourceError("ESPN did not return completed NBA box scores")
-    return build_nba_frames(pd.DataFrame(player_records), pd.DataFrame(team_records), injured_by_team)
+    frames = build_nba_frames(pd.DataFrame(player_records), pd.DataFrame(team_records), injured_by_team)
+    del player_records, team_records
+    gc.collect()
+    return frames
 
 
 def espn_event_to_scoreboard_game(event: dict[str, Any]) -> dict[str, Any]:
@@ -587,7 +593,7 @@ def _load_espn_summaries(
         slate, event_id = item
         return slate, _read_espn_summary(client, event_id)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         loaded = list(pool.map(load, events))
     return [(slate, summary) for slate, summary in loaded if summary is not None]
 
@@ -1000,7 +1006,7 @@ def sync_nba(session: Session, today: date | None = None) -> dict[str, object]:
     """Replace NBA logs, today's scoreboard, and the injury table with live data.
 
     A timeout or connection error from `nba_api` loads completed box scores
-    from ESPN for today and the previous 21 days, then upserts those rows
+    from ESPN for today and the previous 10 days, then upserts those rows
     into `nba_player_games`.
     """
     today = today or date.today()
@@ -1032,7 +1038,7 @@ def sync_nba(session: Session, today: date | None = None) -> dict[str, object]:
     session.add_all(NbaInjury(**row) for row in injuries)
     session.add_all(ScheduledMatchup(**game) for game in games)
     session.flush()
-    return {
+    payload = {
         "season": season,
         "source": source,
         "players": int(player_rows["player"].nunique()),
@@ -1041,6 +1047,9 @@ def sync_nba(session: Session, today: date | None = None) -> dict[str, object]:
         "injuries": len(injuries),
         "matchups": len(games),
     }
+    del player_rows, team_rows
+    gc.collect()
+    return payload
 
 
 def _frames_from_nba_api(

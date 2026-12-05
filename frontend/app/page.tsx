@@ -136,7 +136,7 @@ export default function Home() {
         ) : null}
         {refreshing ? (
           <p className="mx-auto max-w-6xl px-4 pb-3 text-sm text-zinc-400 sm:px-6">
-            Pulling live scores and retraining the models. This can take a minute.
+            Syncing in the background. The board reloads when it finishes.
           </p>
         ) : null}
       </header>
