@@ -111,6 +111,25 @@ def test_nba_filters_and_combo_projection(client: TestClient) -> None:
     assert rejected.status_code == 422
 
 
+def test_sync_refresh_returns_before_the_job_finishes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    finished = {"called": False}
+
+    def fake_job(sport: str) -> None:
+        finished["called"] = sport == "nba"
+        from main import _finish_sync
+
+        _finish_sync()
+
+    monkeypatch.setattr("main.run_sync_job", fake_job)
+    response = client.post("/api/sync/refresh", params={"sport": "nba"})
+    assert response.status_code == 200
+    assert response.json() == {"status": "started", "is_syncing": True, "sport": "nba"}
+    assert finished["called"] is True
+    status = client.get("/api/sync/status")
+    assert status.status_code == 200
+    assert status.json() == {"is_syncing": False}
+
+
 def test_soccer_predictions_cover_shots_and_fouls(client: TestClient) -> None:
     response = client.get("/api/soccer/predictions")
     assert response.status_code == 200

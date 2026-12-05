@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import os
+import logging
+import threading
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 import pandas as pd
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from data_access import read_frame
-from database import get_db, init_db
+from database import Base, engine, get_db, init_db
 from etl.competitions import competition_group, competition_label, competition_name
 from etl.live_tracker import build_nba_tracker, build_soccer_tracker, list_soccer_tracker
 from etl.nba_features import compute_hit_rate, select_player_games
@@ -24,6 +26,10 @@ from ml.predictor import Projection, project_nba_stat, project_soccer_slate
 from models import NbaGame, NbaInjury, NbaPlayerGame, ScheduledMatchup, SoccerMatch
 
 DISCLAIMER = "Predictions are statistical estimates, not financial or betting advice."
+logger = logging.getLogger(__name__)
+
+_sync_lock = threading.Lock()
+is_syncing = False
 
 SOCCER_LABELS = {
     "combined_shots": "Combined Total Shots",
@@ -35,8 +41,13 @@ SOCCER_LABELS = {
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Create SQLite tables when the process starts."""
+    """Create tables on boot and fill an empty database without blocking startup."""
+    import models  # noqa: F401
+
+    Base.metadata.create_all(bind=engine)
     init_db()
+    if _history_empty():
+        start_background_sync("all")
     yield
 
 
@@ -50,21 +61,10 @@ app = FastAPI(
 )
 
 
-def _allowed_origins() -> list[str]:
-    """Local Next.js plus optional comma-separated production origins."""
-    origins = ["http://localhost:3000"]
-    configured = os.environ.get("ALLOWED_ORIGINS", "")
-    for origin in configured.split(","):
-        cleaned = origin.strip()
-        if cleaned and cleaned not in origins:
-            origins.append(cleaned)
-    return origins
-
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_allowed_origins(),
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -302,16 +302,67 @@ def soccer_live_tracker(match_id: str, db: Session = Depends(get_db)) -> dict[st
 
 @app.post("/api/sync/refresh")
 def sync_refresh(
+    background_tasks: BackgroundTasks,
     sport: str = Query("all", description="all, nba, or soccer"),
-    db: Session = Depends(get_db),
 ) -> dict[str, object]:
-    """Pull the latest box scores and live games, then retrain the requested models."""
+    """Queue a live sync and model retrain, then return before Render's proxy timeout."""
     if sport not in {"all", "nba", "soccer"}:
         raise HTTPException(status_code=422, detail="sport must be all, nba, or soccer")
+    if not _begin_sync():
+        return {"status": "already_running", "is_syncing": True, "sport": sport}
+    background_tasks.add_task(run_sync_job, sport)
+    return {"status": "started", "is_syncing": True, "sport": sport}
+
+
+@app.get("/api/sync/status")
+def sync_status() -> dict[str, bool]:
+    """Report whether a background sync and model training run is in progress."""
+    with _sync_lock:
+        return {"is_syncing": is_syncing}
+
+
+def start_background_sync(sport: str) -> bool:
+    """Start sync on a daemon thread so application startup can finish immediately."""
+    if not _begin_sync():
+        return False
+    threading.Thread(target=run_sync_job, args=(sport,), name="live-sync", daemon=True).start()
+    return True
+
+
+def run_sync_job(sport: str) -> None:
+    """Pull live data and retrain models. The caller must already hold the sync flag."""
     try:
-        return refresh(sport, session=db)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        refresh(sport)
+    except Exception:
+        logger.exception("Background sync failed for sport=%s", sport)
+    finally:
+        _finish_sync()
+
+
+def _begin_sync() -> bool:
+    global is_syncing
+    with _sync_lock:
+        if is_syncing:
+            return False
+        is_syncing = True
+        return True
+
+
+def _finish_sync() -> None:
+    global is_syncing
+    with _sync_lock:
+        is_syncing = False
+
+
+def _history_empty() -> bool:
+    """True when soccer history or NBA player logs have no rows yet."""
+    return _count_rows("soccer_matches") == 0 or _count_rows("nba_player_games") == 0
+
+
+def _count_rows(table_name: str) -> int:
+    with engine.connect() as connection:
+        count = connection.execute(text(f"SELECT COUNT(*) FROM {table_name}")).scalar()
+    return int(count or 0)
 
 
 def _soccer_slate(db: Session, game_day: date) -> list[dict[str, object]]:

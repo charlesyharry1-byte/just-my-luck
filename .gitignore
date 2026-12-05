@@ -21,5 +21,7 @@ frontend/out/
 backend/.env
 .env.local
 frontend/.env.local
+# The production API URL is committed so the Vercel build calls Render.
+!frontend/.env.production
 .DS_Store
 Thumbs.db

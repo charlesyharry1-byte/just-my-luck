@@ -9,7 +9,8 @@ import type {
   StatMarket,
 } from "./types";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export const API_BASE = configuredApiUrl.replace(/\/+$/, "");
 
 export type NbaQuery = {
   stat: StatMarket;
@@ -19,6 +20,19 @@ export type NbaQuery = {
   excludeBlowouts: boolean;
   withoutPlayer: string;
 };
+
+async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
+  const url = `${API_BASE}${path}`;
+  try {
+    return await fetch(url, { ...init, cache: "no-store" });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
+    const reason = error instanceof Error ? error.message : "Network error";
+    throw new Error(`Network error calling ${url}: ${reason}`);
+  }
+}
 
 async function readError(response: Response): Promise<string> {
   try {
@@ -33,7 +47,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 export async function fetchPlayers(signal?: AbortSignal): Promise<PlayersResponse> {
-  const response = await fetch(`${API_BASE}/api/nba/players`, { signal, cache: "no-store" });
+  const response = await fetchApi("/api/nba/players", { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -63,10 +77,7 @@ export async function fetchPlayerDetail(
   if (query.withoutPlayer) {
     params.set("without_player", query.withoutPlayer);
   }
-  const response = await fetch(`${API_BASE}/api/nba/player/${encodeURIComponent(playerId)}?${params}`, {
-    signal,
-    cache: "no-store",
-  });
+  const response = await fetchApi(`/api/nba/player/${encodeURIComponent(playerId)}?${params}`, { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -74,17 +85,14 @@ export async function fetchPlayerDetail(
 }
 
 export async function refreshLiveData(sport: "all" | "nba" | "soccer" = "all"): Promise<void> {
-  const response = await fetch(`${API_BASE}/api/sync/refresh?sport=${sport}`, {
-    method: "POST",
-    cache: "no-store",
-  });
+  const response = await fetchApi(`/api/sync/refresh?sport=${sport}`, { method: "POST" });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
 }
 
 export async function fetchNbaTracker(signal?: AbortSignal): Promise<NbaTrackerResponse> {
-  const response = await fetch(`${API_BASE}/api/tracker/nba`, { signal, cache: "no-store" });
+  const response = await fetchApi("/api/tracker/nba", { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -92,7 +100,7 @@ export async function fetchNbaTracker(signal?: AbortSignal): Promise<NbaTrackerR
 }
 
 export async function fetchSoccerTrackerSlate(signal?: AbortSignal): Promise<SoccerTrackerSlate> {
-  const response = await fetch(`${API_BASE}/api/tracker/soccer`, { signal, cache: "no-store" });
+  const response = await fetchApi("/api/tracker/soccer", { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -100,10 +108,7 @@ export async function fetchSoccerTrackerSlate(signal?: AbortSignal): Promise<Soc
 }
 
 export async function fetchSoccerTracker(matchId: string, signal?: AbortSignal): Promise<SoccerTrackerDetail> {
-  const response = await fetch(`${API_BASE}/api/tracker/soccer/${encodeURIComponent(matchId)}`, {
-    signal,
-    cache: "no-store",
-  });
+  const response = await fetchApi(`/api/tracker/soccer/${encodeURIComponent(matchId)}`, { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -114,10 +119,7 @@ export async function fetchSoccerMatchAnalysis(
   matchId: string,
   signal?: AbortSignal,
 ): Promise<SoccerMatchAnalysis> {
-  const response = await fetch(`${API_BASE}/api/soccer/match/${encodeURIComponent(matchId)}/analysis`, {
-    signal,
-    cache: "no-store",
-  });
+  const response = await fetchApi(`/api/soccer/match/${encodeURIComponent(matchId)}/analysis`, { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
@@ -125,7 +127,7 @@ export async function fetchSoccerMatchAnalysis(
 }
 
 export async function fetchSoccerPredictions(signal?: AbortSignal): Promise<SoccerResponse> {
-  const response = await fetch(`${API_BASE}/api/soccer/predictions`, { signal, cache: "no-store" });
+  const response = await fetchApi("/api/soccer/predictions", { signal });
   if (!response.ok) {
     throw new Error(await readError(response));
   }
