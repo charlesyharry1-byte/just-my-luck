@@ -143,7 +143,7 @@ def main() -> None:
     nba = result.get("nba") or {}
     soccer = result.get("soccer") or {}
     print(
-        f"NBA {nba.get('season')}: {nba.get('player_games')} player games, "
+        f"NBA {nba.get('season')} via {nba.get('source', 'nba_api')}: {nba.get('player_games')} player games, "
         f"{nba.get('players')} rotation players, {nba.get('injuries')} injuries, "
         f"{nba.get('matchups')} scoreboard games."
     )

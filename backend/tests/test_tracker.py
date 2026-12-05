@@ -1,5 +1,7 @@
 """Unit checks for live prop pace and the soccer shot/foul timeline."""
 
+from unittest.mock import patch
+
 from etl.live_tracker import (
     chart_minute,
     classify_event,
@@ -136,6 +138,40 @@ def test_espn_and_api_football_events_become_a_timeline() -> None:
     assert series[0] == {"minute": 0, "shots": 0, "fouls": 0}
     assert series[12]["shots"] == 1
     assert series[-1]["fouls"] == 2
+
+
+def test_box_score_timeout_uses_espn_summary() -> None:
+    from etl.live_tracker import _load_box_scores
+    from etl.nba_live import NBA_API_TIMEOUT
+
+    captured: dict[str, int] = {}
+
+    class FakeBox:
+        def __init__(self, game_id: str, timeout: int = 30, **kwargs: object) -> None:
+            captured["timeout"] = timeout
+            raise TimeoutError("Read timed out")
+
+    espn_box = {
+        "gameId": "0022500001",
+        "homeTeam": {"teamTricode": "ATL", "score": 80, "players": []},
+        "awayTeam": {"teamTricode": "PHI", "score": 77, "players": []},
+    }
+    game = {
+        "gameId": "0022500001",
+        "gameStatus": 2,
+        "homeTeam": {"teamTricode": "ATL"},
+        "awayTeam": {"teamTricode": "PHI"},
+    }
+    with (
+        patch("nba_api.live.nba.endpoints.boxscore.BoxScore", FakeBox),
+        patch("etl.live_tracker.fetch_espn_live_box", return_value=espn_box) as espn,
+    ):
+        loaded = _load_box_scores([game])
+    assert captured["timeout"] == NBA_API_TIMEOUT
+    assert loaded["0022500001"] == espn_box
+    espn.assert_called_once()
+    assert espn.call_args.kwargs["home_team"] == "ATL"
+    assert espn.call_args.kwargs["away_team"] == "PHI"
 
 
 def test_pre_match_timeline_is_empty_through_ninety() -> None:

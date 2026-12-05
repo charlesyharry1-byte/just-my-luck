@@ -21,7 +21,14 @@ from sqlalchemy.orm import Session
 from data_access import read_frame
 from etl.competitions import competition_group, competition_label, competition_name
 from etl.config import api_football_key
-from etl.nba_live import fetch_scoreboard_games, rotation_player_names, scoreboard_status
+from etl.nba_live import (
+    NBA_API_TIMEOUT,
+    fetch_espn_live_box,
+    fetch_scoreboard_games,
+    nba_request_failed,
+    rotation_player_names,
+    scoreboard_status,
+)
 from etl.seed_data import player_slug
 from etl.soccer_live import (
     API_FOOTBALL_BASE,
@@ -858,7 +865,7 @@ def build_nba_tracker(db: Session) -> dict[str, Any]:
     team_games = read_frame(db, NbaGame)
     rotation = rotation_player_names(logs) if not logs.empty else set()
     canonical = {normalize_person(name): name for name in rotation}
-    boxes = _load_box_scores([str(game.get("gameId") or "") for game in games])
+    boxes = _load_box_scores(games)
     assignments = _prop_assignments(games, boxes, canonical)
     lines = project_prop_lines(logs, team_games, assignments, date.today())
     payload_games = [
@@ -880,23 +887,32 @@ def _tracked_nba_status(game: dict[str, Any]) -> bool:
     return scoreboard_status(code) in {"Live", "Final"}
 
 
-def _load_box_scores(game_ids: list[str]) -> dict[str, dict[str, Any] | None]:
-    ids = [game_id for game_id in game_ids if game_id]
-    if not ids:
+def _load_box_scores(games: list[dict[str, Any]]) -> dict[str, dict[str, Any] | None]:
+    tracked = [game for game in games if str(game.get("gameId") or "")]
+    if not tracked:
         return {}
 
-    def load(game_id: str) -> tuple[str, dict[str, Any] | None]:
+    def load(game: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        game_id = str(game.get("gameId") or "")
+        home = str((game.get("homeTeam") or {}).get("teamTricode") or "")
+        away = str((game.get("awayTeam") or {}).get("teamTricode") or "")
         try:
             from nba_api.live.nba.endpoints.boxscore import BoxScore
 
-            box = BoxScore(game_id, timeout=20)
-            game = box.game.get_dict() if box.game is not None else None
-            return game_id, game if isinstance(game, dict) else None
+            box = BoxScore(game_id, timeout=NBA_API_TIMEOUT)
+            payload = box.game.get_dict() if box.game is not None else None
+            if isinstance(payload, dict):
+                return game_id, payload
+        except Exception as exc:
+            if not nba_request_failed(exc):
+                return game_id, None
+        try:
+            return game_id, fetch_espn_live_box(game_id, home_team=home, away_team=away)
         except Exception:
             return game_id, None
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        return dict(pool.map(load, ids))
+        return dict(pool.map(load, tracked))
 
 
 def _prop_assignments(

@@ -1,17 +1,27 @@
 """Parser and throttle checks for the live NBA and soccer connectors."""
 
 from datetime import date, datetime, timedelta, timezone
+from unittest.mock import patch
 
 from etl.competitions import COMPETITIONS
 from etl.nba_live import (
+    NBA_API_TIMEOUT,
+    NbaSourceError,
     assign_teammate_absences,
+    build_nba_frames,
+    espn_event_to_scoreboard_game,
+    espn_summary_to_live_box,
+    espn_summary_to_log_rows,
+    fetch_league_game_log,
     is_injured_status,
+    nba_request_failed,
     nba_season_label,
     opponent_and_home,
     parse_injury_report,
     parse_minutes,
     rotation_player_names,
     scoreboard_status,
+    sync_nba,
 )
 from etl.soccer_live import (
     SoccerFixture,
@@ -117,6 +127,117 @@ def test_injury_report_uses_team_abbreviations() -> None:
     }
     rows = parse_injury_report(payload)
     assert rows == [{"team": "DEN", "player": "Jamal Murray", "status": "Out", "detail": "Knee"}]
+
+
+def test_espn_box_score_maps_stats_and_team_codes() -> None:
+    assert nba_request_failed(TimeoutError("timed out"))
+    assert nba_request_failed(ConnectionError("connection reset"))
+    event = {
+        "id": "401",
+        "date": "2026-12-05T02:30Z",
+        "competitions": [
+            {
+                "id": "401",
+                "competitors": [
+                    {"homeAway": "home", "score": "122", "team": {"abbreviation": "DAL", "displayName": "Dallas Mavericks"}},
+                    {"homeAway": "away", "score": "129", "team": {"abbreviation": "SA", "displayName": "San Antonio Spurs"}},
+                ],
+                "status": {"period": 4, "displayClock": "0.0", "type": {"state": "post", "completed": True, "shortDetail": "Final"}},
+            }
+        ],
+    }
+    game = espn_event_to_scoreboard_game(event)
+    assert game["gameStatus"] == 3
+    assert game["awayTeam"]["teamTricode"] == "SAS"
+    assert game["homeTeam"]["score"] == 122
+
+    players, teams = espn_summary_to_log_rows(_espn_summary("401"), date(2026, 12, 4))
+    lebron = next(row for row in players if row["PLAYER_NAME"] == "LeBron James")
+    assert lebron["FG3M"] == 5
+    assert lebron["PTS"] == 28
+    assert lebron["REB"] == 4
+    assert lebron["AST"] == 4
+    assert lebron["STL"] == 1
+    assert lebron["TEAM_ABBREVIATION"] == "PHI"
+    assert lebron["MATCHUP"] == "PHI @ ATL"
+    hawks = next(row for row in teams if row["TEAM_ABBREVIATION"] == "ATL")
+    assert hawks["PLUS_MINUS"] == 9
+    assert hawks["FGA"] == 81
+    assert hawks["OREB"] == 10
+    assert hawks["TOV"] == 14
+
+    box = espn_summary_to_live_box(_espn_summary("401"))
+    assert box["homeTeam"]["teamTricode"] == "ATL"
+    stats = box["awayTeam"]["players"][0]["statistics"]
+    assert stats["threePointersMade"] == 5
+    assert stats["points"] == 28
+    assert stats["reboundsTotal"] == 4
+    assert stats["minutes"] == "36"
+
+
+def test_espn_logs_pass_the_rotation_filter() -> None:
+    player_records = []
+    team_records = []
+    for offset in range(6):
+        day = date(2026, 11, 1) + timedelta(days=offset * 2)
+        players, teams = espn_summary_to_log_rows(_espn_summary(f"g{offset}"), day)
+        player_records.extend(players)
+        team_records.extend(teams)
+    player_rows, team_rows = build_nba_frames(pd.DataFrame(player_records), pd.DataFrame(team_records))
+    assert set(player_rows["player"]) == {"Jalen Johnson", "LeBron James"}
+    lebron = player_rows.loc[player_rows["player"] == "LeBron James"].iloc[0]
+    assert float(lebron["threes"]) == 5
+    assert float(lebron["margin"]) == -9
+    assert bool(lebron["is_home"]) is False
+    assert len(team_rows) == 12
+
+
+def test_league_game_log_fails_fast_and_sync_uses_espn() -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from database import Base
+    from models import NbaPlayerGame
+
+    captured: dict[str, int] = {}
+
+    class FakeLog:
+        def __init__(self, **kwargs: object) -> None:
+            captured["timeout"] = int(kwargs["timeout"])  # type: ignore[arg-type]
+
+        def get_data_frames(self) -> list[pd.DataFrame]:
+            raise TimeoutError("Read timed out")
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    player_records = []
+    team_records = []
+    for offset in range(6):
+        day = date(2026, 11, 1) + timedelta(days=offset * 2)
+        players, teams = espn_summary_to_log_rows(_espn_summary(f"g{offset}"), day)
+        player_records.extend(players)
+        team_records.extend(teams)
+    frames = build_nba_frames(pd.DataFrame(player_records), pd.DataFrame(team_records))
+    with (
+        patch("nba_api.stats.endpoints.LeagueGameLog", FakeLog),
+        patch("etl.nba_live.fetch_espn_season_frames", return_value=frames) as espn_frames,
+        patch("etl.nba_live.fetch_espn_scoreboard_games", return_value=[]),
+        patch("etl.nba_live.fetch_injury_report", return_value=[]),
+    ):
+        try:
+            fetch_league_game_log("2026-27", "P")
+        except NbaSourceError as exc:
+            assert "timed out" in str(exc).casefold()
+        else:
+            raise AssertionError("expected NbaSourceError")
+        result = sync_nba(session, date(2026, 12, 5))
+    session.flush()
+    assert captured["timeout"] == NBA_API_TIMEOUT
+    assert result["source"] == "espn"
+    assert espn_frames.called
+    assert session.query(NbaPlayerGame).count() == 12
+    session.close()
 
 
 def test_live_poll_waits_ninety_seconds() -> None:
@@ -450,6 +571,98 @@ def test_missing_regulars_include_absences_and_red_cards() -> None:
     assert "Odegaard" in missing
     assert "Rice" in missing
     assert "Saka" not in missing or "Rice" in missing
+
+
+def _espn_summary(event_id: str) -> dict[str, object]:
+    return {
+        "header": {
+            "id": event_id,
+            "competitions": [
+                {
+                    "id": event_id,
+                    "competitors": [
+                        {
+                            "homeAway": "home",
+                            "score": "107",
+                            "team": {"abbreviation": "ATL", "displayName": "Atlanta Hawks"},
+                        },
+                        {
+                            "homeAway": "away",
+                            "score": "98",
+                            "team": {"abbreviation": "PHI", "displayName": "Philadelphia 76ers"},
+                        },
+                    ],
+                    "status": {
+                        "period": 4,
+                        "displayClock": "0.0",
+                        "type": {"state": "post", "completed": True, "shortDetail": "Final"},
+                    },
+                }
+            ],
+        },
+        "boxscore": {
+            "teams": [
+                {
+                    "homeAway": "home",
+                    "team": {"abbreviation": "ATL", "displayName": "Atlanta Hawks"},
+                    "statistics": [
+                        {"name": "fieldGoalsMade-fieldGoalsAttempted", "displayValue": "42-81"},
+                        {"name": "freeThrowsMade-freeThrowsAttempted", "displayValue": "15-19"},
+                        {"name": "totalRebounds", "displayValue": "49"},
+                        {"name": "offensiveRebounds", "displayValue": "10"},
+                        {"name": "assists", "displayValue": "29"},
+                        {"name": "totalTurnovers", "displayValue": "14"},
+                    ],
+                },
+                {
+                    "homeAway": "away",
+                    "team": {"abbreviation": "PHI", "displayName": "Philadelphia 76ers"},
+                    "statistics": [
+                        {"name": "fieldGoalsMade-fieldGoalsAttempted", "displayValue": "33-85"},
+                        {"name": "freeThrowsMade-freeThrowsAttempted", "displayValue": "22-25"},
+                        {"name": "totalRebounds", "displayValue": "32"},
+                        {"name": "offensiveRebounds", "displayValue": "7"},
+                        {"name": "assists", "displayValue": "25"},
+                        {"name": "totalTurnovers", "displayValue": "10"},
+                    ],
+                },
+            ],
+            "players": [
+                _athlete_block("ATL", "Jalen Johnson", "4701230", "32", "23", "9", "6", "2-5", "1", "1"),
+                _athlete_block("PHI", "LeBron James", "1966", "36", "28", "4", "4", "5-7", "1", "0"),
+            ],
+        },
+    }
+
+
+def _athlete_block(
+    team: str,
+    name: str,
+    player_id: str,
+    minutes: str,
+    points: str,
+    rebounds: str,
+    assists: str,
+    threes: str,
+    steals: str,
+    blocks: str,
+) -> dict[str, object]:
+    return {
+        "team": {"abbreviation": team, "displayName": team},
+        "statistics": [
+            {
+                "names": ["MIN", "PTS", "FG", "3PT", "FT", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF", "+/-"],
+                "athletes": [
+                    {
+                        "starter": True,
+                        "didNotPlay": False,
+                        "athlete": {"id": player_id, "displayName": name},
+                        "stats": [minutes, points, "0-0", threes, "0-0", rebounds, assists, "0", steals, blocks, "0", "0", "0", "0"],
+                    }
+                ],
+            }
+        ],
+    }
 
 
 def _log(player: str, team: str, game_id: str, game_day: date, minutes: float) -> dict[str, object]:
