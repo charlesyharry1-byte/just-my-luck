@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 
 import { SoccerMatchAnalysisModal } from "@/components/SoccerMatchAnalysisModal";
+import { TrackStatButton } from "@/components/track-stat-button";
 import { fetchSoccerPredictions, refreshLiveData } from "@/lib/api";
+import { SOCCER_WATCH_STATS, type WatchStatOption } from "@/lib/watchlist";
 import {
   SOCCER_COMPETITIONS,
   type Projection,
@@ -42,6 +44,7 @@ function PredictionTile({ projection }: { projection: Projection }) {
 function FormBlock({ title, averages }: { title: string; averages?: TeamAverages | null }) {
   const rows = [
     ["Shots", averages?.shots_L5, averages?.shots_L10],
+    ["Corners", averages?.corners_L5, averages?.corners_L10],
     ["Fouls", averages?.fouls_L5, averages?.fouls_L10],
   ] as const;
   return (
@@ -92,12 +95,16 @@ function LiveCounts({ match }: { match: SoccerMatch }) {
         <span className="mx-2 text-zinc-500">·</span>
         {formatNumber(match?.live_home_shots)} shots
         <span className="mx-2 text-zinc-500">·</span>
+        {formatNumber(match?.live_home_corners)} corners
+        <span className="mx-2 text-zinc-500">·</span>
         {formatNumber(match?.live_home_fouls)} fouls
       </p>
       <p className="rounded-xl bg-white/5 px-3 py-2 text-sm text-zinc-200">
         <span className="font-medium text-zinc-50">{displayText(match?.away_team)}</span>
         <span className="mx-2 text-zinc-500">·</span>
         {formatNumber(match?.live_away_shots)} shots
+        <span className="mx-2 text-zinc-500">·</span>
+        {formatNumber(match?.live_away_corners)} corners
         <span className="mx-2 text-zinc-500">·</span>
         {formatNumber(match?.live_away_fouls)} fouls
       </p>
@@ -111,7 +118,15 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
     match?.predictions?.combined_fouls,
     match?.predictions?.home_team_shots,
     match?.predictions?.away_team_shots,
+    match?.predictions?.combined_corners,
+    match?.predictions?.home_team_corners,
+    match?.predictions?.away_team_corners,
   ].filter((projection): projection is Projection => projection != null);
+  const watchOptions: WatchStatOption[] = SOCCER_WATCH_STATS.map((stat) => ({
+    statKey: stat.statKey,
+    statLabel: stat.statLabel,
+    defaultLine: Number(match?.predictions?.[stat.predictionKey as keyof NonNullable<SoccerMatch["predictions"]>]?.predicted_value ?? 0),
+  }));
   const status = match?.match_status ?? "Scheduled";
   const liveScore = match?.live_score?.trim();
   const showScore = status !== "Scheduled";
@@ -169,7 +184,13 @@ function MatchCard({ match, onOpen }: { match: SoccerMatch; onOpen: () => void }
         <FormBlock title={match?.home_team ?? "-"} averages={match?.home_averages} />
         <FormBlock title={match?.away_team ?? "-"} averages={match?.away_averages} />
       </div>
-      <div className="mt-4 flex sm:justify-end">
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <TrackStatButton
+          sport="soccer"
+          matchId={match?.match_id ?? ""}
+          title={`${displayText(match?.home_team)} vs ${displayText(match?.away_team)}`}
+          options={watchOptions}
+        />
         <button
           type="button"
           onClick={(event) => {

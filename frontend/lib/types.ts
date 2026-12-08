@@ -89,6 +89,10 @@ export type TeamAverages = {
   fouls_L10?: number | null;
   fouls_drawn_L5?: number | null;
   fouls_drawn_L10?: number | null;
+  corners_L5?: number | null;
+  corners_L10?: number | null;
+  corners_allowed_L5?: number | null;
+  corners_allowed_L10?: number | null;
 };
 
 export type RefereeAverages = {
@@ -145,6 +149,9 @@ export type SoccerMatchAnalysis = {
     combined_fouls?: Projection | null;
     home_team_shots?: Projection | null;
     away_team_shots?: Projection | null;
+    combined_corners?: Projection | null;
+    home_team_corners?: Projection | null;
+    away_team_corners?: Projection | null;
   } | null;
   disclaimer: string;
 };
@@ -165,6 +172,8 @@ export type SoccerMatch = {
   live_away_shots?: number | null;
   live_home_fouls?: number | null;
   live_away_fouls?: number | null;
+  live_home_corners?: number | null;
+  live_away_corners?: number | null;
   kickoff_time?: string | null;
   home_averages?: TeamAverages | null;
   away_averages?: TeamAverages | null;
@@ -174,6 +183,9 @@ export type SoccerMatch = {
     combined_fouls?: Projection | null;
     home_team_shots?: Projection | null;
     away_team_shots?: Projection | null;
+    combined_corners?: Projection | null;
+    home_team_corners?: Projection | null;
+    away_team_corners?: Projection | null;
   } | null;
 };
 
@@ -252,6 +264,9 @@ export type SoccerTrackerRunning = {
   home_fouls: number;
   away_fouls: number;
   combined_fouls: number;
+  home_corners: number;
+  away_corners: number;
+  combined_corners: number;
 };
 
 export type SoccerTrackerEvent = {
@@ -261,7 +276,7 @@ export type SoccerTrackerEvent = {
   minute_label: string;
   chart_minute: number;
   team: "home" | "away";
-  event_type: "shot" | "shot_on_target" | "goal" | "foul" | "card_foul";
+  event_type: "shot" | "shot_on_target" | "goal" | "foul" | "card_foul" | "corner";
   player_name: string;
   description: string;
   running: SoccerTrackerRunning;
@@ -271,6 +286,7 @@ export type SoccerTrackerSeriesPoint = {
   minute: number;
   shots: number;
   fouls: number;
+  corners: number;
 };
 
 export type SoccerTrackerMatch = {
@@ -316,11 +332,17 @@ export type SoccerTrackerDetail = {
   home_fouls: number;
   away_fouls: number;
   combined_fouls: number;
+  home_corners: number;
+  away_corners: number;
+  combined_corners: number;
   projections: {
     combined_shots: SoccerTrackerProjection;
     combined_fouls: SoccerTrackerProjection;
     home_team_shots: SoccerTrackerProjection;
     away_team_shots: SoccerTrackerProjection;
+    combined_corners?: SoccerTrackerProjection;
+    home_team_corners?: SoccerTrackerProjection;
+    away_team_corners?: SoccerTrackerProjection;
   } | null;
   events: SoccerTrackerEvent[];
   series: SoccerTrackerSeriesPoint[];

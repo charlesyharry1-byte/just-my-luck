@@ -27,6 +27,7 @@ L5_WEIGHT = 0.6
 L10_WEIGHT = 0.4
 LEAGUE_AVG_SHOTS = 12.5
 LEAGUE_AVG_FOULS = 11.5
+LEAGUE_AVG_CORNERS = 5.0
 
 SHOT_AND_FOUL_AVERAGES: dict[str, str] = {
     "shots_L5": "shots_for_L5",
@@ -37,6 +38,10 @@ SHOT_AND_FOUL_AVERAGES: dict[str, str] = {
     "fouls_L10": "fouls_committed_L10",
     "fouls_drawn_L5": "fouls_drawn_L5",
     "fouls_drawn_L10": "fouls_drawn_L10",
+    "corners_L5": "corners_for_L5",
+    "corners_L10": "corners_for_L10",
+    "corners_allowed_L5": "corners_allowed_L5",
+    "corners_allowed_L10": "corners_allowed_L10",
 }
 
 
@@ -127,7 +132,7 @@ def project_soccer_match(
     game_date: date,
     artifact_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Project combined shots, combined fouls, and each team's shots."""
+    """Project combined shots, fouls, corners, and each team's shots and corners."""
     match_row, home_row, away_row = soccer_upcoming_frames(
         history,
         home_team,
@@ -143,6 +148,7 @@ def project_soccer_match(
         "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
         "home_team_shots": _predict_target(bundle, "team_shots", home_row),
         "away_team_shots": _predict_target(bundle, "team_shots", away_row),
+        **_corner_predictions(bundle, match_row, home_row, away_row),
     }
     return {
         "predictions": predictions,
@@ -167,8 +173,16 @@ class SoccerFormIndex:
         frame["date"] = pd.to_datetime(frame["date"])
         if frame.duplicated(["date", "team", "opponent"]).any():
             frame = frame.drop_duplicates(["date", "team", "opponent"], keep="last")
-        opponent = frame.loc[:, ["date", "team", "opponent", "shots", "fouls"]].rename(
-            columns={"team": "opponent", "opponent": "team", "shots": "shots_against", "fouls": "fouls_against"}
+        if "corners" not in frame.columns:
+            frame["corners"] = LEAGUE_AVG_CORNERS
+        opponent = frame.loc[:, ["date", "team", "opponent", "shots", "fouls", "corners"]].rename(
+            columns={
+                "team": "opponent",
+                "opponent": "team",
+                "shots": "shots_against",
+                "fouls": "fouls_against",
+                "corners": "corners_against",
+            }
         )
         merged = frame.merge(opponent, on=["date", "team", "opponent"], how="left")
         sort_columns = ["date", "match_id"] if "match_id" in merged.columns else ["date"]
@@ -181,6 +195,8 @@ class SoccerFormIndex:
                 "shots_against": ordered["shots_against"].to_numpy(dtype=float),
                 "fouls": ordered["fouls"].to_numpy(dtype=float),
                 "fouled": ordered["fouled"].to_numpy(dtype=float),
+                "corners": ordered["corners"].to_numpy(dtype=float),
+                "corners_against": ordered["corners_against"].to_numpy(dtype=float),
             }
         home = merged.loc[merged["is_home"].astype(bool)].copy()
         home["total_fouls"] = home["fouls"].astype(float) + home["fouled"].astype(float)
@@ -228,6 +244,14 @@ class SoccerFormIndex:
                     "away_fouls_drawn_L10": away_form["fouls_drawn_L10"],
                     "referee_avg_total_fouls_L5": referee_l5,
                     "referee_avg_total_fouls_L10": referee_l10,
+                    "home_corners_L5": home_form["corners_L5"],
+                    "home_corners_L10": home_form["corners_L10"],
+                    "away_corners_L5": away_form["corners_L5"],
+                    "away_corners_L10": away_form["corners_L10"],
+                    "home_corners_allowed_L5": home_form["corners_allowed_L5"],
+                    "home_corners_allowed_L10": home_form["corners_allowed_L10"],
+                    "away_corners_allowed_L5": away_form["corners_allowed_L5"],
+                    "away_corners_allowed_L10": away_form["corners_allowed_L10"],
                 }
             ]
         )
@@ -240,6 +264,7 @@ class SoccerFormIndex:
             "combined_fouls": _predict_target(bundle, "combined_fouls", match_row),
             "home_team_shots": _predict_target(bundle, "team_shots", home_row),
             "away_team_shots": _predict_target(bundle, "team_shots", away_row),
+            **_corner_predictions(bundle, match_row, home_row, away_row),
         }
         return {
             "predictions": predictions,
@@ -268,6 +293,14 @@ class SoccerFormIndex:
                     "opp_shots_for_L10": opponent["shots_L10"],
                     "opp_shots_allowed_L5": opponent["shots_allowed_L5"],
                     "opp_shots_allowed_L10": opponent["shots_allowed_L10"],
+                    "corners_for_L5": side["corners_L5"],
+                    "corners_for_L10": side["corners_L10"],
+                    "corners_allowed_L5": side["corners_allowed_L5"],
+                    "corners_allowed_L10": side["corners_allowed_L10"],
+                    "opp_corners_for_L5": opponent["corners_L5"],
+                    "opp_corners_for_L10": opponent["corners_L10"],
+                    "opp_corners_allowed_L5": opponent["corners_allowed_L5"],
+                    "opp_corners_allowed_L10": opponent["corners_allowed_L10"],
                     "is_home": is_home,
                 }
             ]
@@ -276,7 +309,10 @@ class SoccerFormIndex:
     def _team_form(self, team: str, game_date: date) -> dict[str, float]:
         block = self.teams.get(team)
         if block is None:
-            prior = {name: np.array([], dtype=float) for name in ("shots", "shots_against", "fouls", "fouled")}
+            prior = {
+                name: np.array([], dtype=float)
+                for name in ("shots", "shots_against", "fouls", "fouled", "corners", "corners_against")
+            }
         else:
             cutoff = int(np.searchsorted(block["dates"], np.datetime64(game_date), side="left"))
             prior = {name: values[:cutoff] for name, values in block.items() if name != "dates"}
@@ -289,6 +325,10 @@ class SoccerFormIndex:
             "fouls_L10": _window_mean(prior["fouls"], 10, LEAGUE_AVG_FOULS),
             "fouls_drawn_L5": _window_mean(prior["fouled"], 5, LEAGUE_AVG_FOULS),
             "fouls_drawn_L10": _window_mean(prior["fouled"], 10, LEAGUE_AVG_FOULS),
+            "corners_L5": _window_mean(prior["corners"], 5, LEAGUE_AVG_CORNERS),
+            "corners_L10": _window_mean(prior["corners"], 10, LEAGUE_AVG_CORNERS),
+            "corners_allowed_L5": _window_mean(prior["corners_against"], 5, LEAGUE_AVG_CORNERS),
+            "corners_allowed_L10": _window_mean(prior["corners_against"], 10, LEAGUE_AVG_CORNERS),
         }
 
     def _referee_form(self, referee: str, game_date: date) -> tuple[float, float]:
@@ -415,6 +455,7 @@ def _soccer_rolling_payload(
             _cell(away_row, "shots_for_L5"),
             _cell(away_row, "shots_for_L10"),
         ),
+        **_corner_rolling_predictions(match_row, home_row, away_row),
     }
     referee_l5 = _cell(match_row, "referee_avg_total_fouls_L5")
     referee_l10 = _cell(match_row, "referee_avg_total_fouls_L10")
@@ -441,6 +482,10 @@ def league_prior_form() -> dict[str, float]:
         "fouls_L10": LEAGUE_AVG_FOULS,
         "fouls_drawn_L5": LEAGUE_AVG_FOULS,
         "fouls_drawn_L10": LEAGUE_AVG_FOULS,
+        "corners_L5": LEAGUE_AVG_CORNERS,
+        "corners_L10": LEAGUE_AVG_CORNERS,
+        "corners_allowed_L5": LEAGUE_AVG_CORNERS,
+        "corners_allowed_L10": LEAGUE_AVG_CORNERS,
     }
 
 
@@ -461,6 +506,13 @@ def league_prior_soccer_projection() -> dict[str, object]:
         ),
         "home_team_shots": home_shots,
         "away_team_shots": away_shots,
+        "combined_corners": _projection_from_windows(
+            "combined_corners",
+            LEAGUE_AVG_CORNERS * 2,
+            LEAGUE_AVG_CORNERS * 2,
+        ),
+        "home_team_corners": _projection_from_windows("home_team_corners", LEAGUE_AVG_CORNERS, LEAGUE_AVG_CORNERS),
+        "away_team_corners": _projection_from_windows("away_team_corners", LEAGUE_AVG_CORNERS, LEAGUE_AVG_CORNERS),
     }
     form = league_prior_form()
     return {
@@ -473,6 +525,61 @@ def league_prior_soccer_projection() -> dict[str, object]:
         },
         "model_version": FALLBACK_MODEL_VERSION,
     }
+
+
+def _relabel(projection: Projection, stat: str) -> Projection:
+    return Projection(
+        stat=stat,
+        predicted_value=projection.predicted_value,
+        confidence_low=projection.confidence_low,
+        confidence_high=projection.confidence_high,
+        model_version=projection.model_version,
+    )
+
+
+def _corner_rolling_predictions(
+    match_row: pd.DataFrame,
+    home_row: pd.DataFrame,
+    away_row: pd.DataFrame,
+) -> dict[str, Projection]:
+    return {
+        "combined_corners": _projection_from_windows(
+            "combined_corners",
+            _sum_optional(_cell(match_row, "home_corners_L5"), _cell(match_row, "away_corners_L5")),
+            _sum_optional(_cell(match_row, "home_corners_L10"), _cell(match_row, "away_corners_L10")),
+        ),
+        "home_team_corners": _projection_from_windows(
+            "home_team_corners",
+            _cell(home_row, "corners_for_L5"),
+            _cell(home_row, "corners_for_L10"),
+        ),
+        "away_team_corners": _projection_from_windows(
+            "away_team_corners",
+            _cell(away_row, "corners_for_L5"),
+            _cell(away_row, "corners_for_L10"),
+        ),
+    }
+
+
+def _corner_predictions(
+    bundle: dict[str, object] | None,
+    match_row: pd.DataFrame,
+    home_row: pd.DataFrame,
+    away_row: pd.DataFrame,
+) -> dict[str, Projection]:
+    """Use saved corner models when the artifact includes them, otherwise L5/L10 form."""
+    rolling = _corner_rolling_predictions(match_row, home_row, away_row)
+    models = bundle.get("models") if isinstance(bundle, dict) else None
+    if not isinstance(models, dict) or "combined_corners" not in models or "team_corners" not in models:
+        return rolling
+    try:
+        return {
+            "combined_corners": _predict_target(bundle, "combined_corners", match_row),
+            "home_team_corners": _relabel(_predict_target(bundle, "team_corners", home_row), "home_team_corners"),
+            "away_team_corners": _relabel(_predict_target(bundle, "team_corners", away_row), "away_team_corners"),
+        }
+    except ValueError:
+        return rolling
 
 
 def _empty_soccer_projection() -> dict[str, object]:

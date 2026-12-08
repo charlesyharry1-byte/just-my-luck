@@ -30,6 +30,7 @@ from etl.soccer_live import (
     dates_overlap_window,
     event_in_date_range,
     has_upcoming_fixtures,
+    historical_corner_count,
     in_upcoming_window,
     kickoff_calendar_dates,
     live_poll_is_due,
@@ -448,6 +449,7 @@ def test_espn_scoreboard_and_summary_parse_live_shots() -> None:
                         {"name": "totalShots", "displayValue": "8"},
                         {"name": "foulsCommitted", "displayValue": "4"},
                         {"name": "shotsOnTarget", "displayValue": "3"},
+                        {"name": "wonCorners", "displayValue": "7"},
                     ],
                 },
                 {
@@ -465,6 +467,10 @@ def test_espn_scoreboard_and_summary_parse_live_shots() -> None:
     updated = parse_espn_summary(fixture, summary)
     assert updated.home_shots == 8
     assert updated.away_fouls == 6
+    assert updated.home_corners == 7
+    assert updated.away_corners is None
+    assert historical_corner_count(None) == 5.0
+    assert historical_corner_count(3) == 3.0
     assert updated.has_box_score
     assert map_espn_status("post", True) == "Final"
     assert map_api_status("1H") == "Live"

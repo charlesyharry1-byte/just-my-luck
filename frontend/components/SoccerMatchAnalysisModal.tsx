@@ -93,6 +93,9 @@ export function SoccerMatchAnalysisModal({
     predictions?.combined_fouls,
     predictions?.home_team_shots,
     predictions?.away_team_shots,
+    predictions?.combined_corners,
+    predictions?.home_team_corners,
+    predictions?.away_team_corners,
   ].filter((item): item is Projection => item != null);
 
   return (

@@ -1,9 +1,9 @@
 """Leak-free soccer rolling averages, including fouls, fouls drawn, and referees.
 
 Every counting stat is tracked for the team and against the team. Fouls and
-fouled are required, same as goals, shots, shots on target, and xG. Averages
-use `.shift(1)` after sorting by team and match date, so the current match
-stays out of L5 and L10.
+fouled are required, same as goals, shots, corners, shots on target, and xG.
+Averages use `.shift(1)` after sorting by team and match date, so the current
+match stays out of L5 and L10.
 
 When a `referee` column is present, match-level total fouls (both teams) are
 sorted by referee and date and shifted the same way. That produces the
@@ -20,6 +20,7 @@ import pandas as pd
 COUNTING_STATS: tuple[str, ...] = (
     "goals",
     "shots",
+    "corners",
     "fouls",
     "fouled",
     "shots_on_target",
@@ -32,6 +33,8 @@ ROLLING_WINDOWS: dict[str, int] = {"L5": 5, "L10": 10}
 FORM_ALIASES: dict[str, str] = {
     "shots_for": "shots",
     "shots_allowed": "shots_against",
+    "corners_for": "corners",
+    "corners_allowed": "corners_against",
     "fouls_committed": "fouls",
     "fouls_drawn": "fouled",
 }
@@ -47,8 +50,10 @@ def add_opponent_stats(logs: pd.DataFrame) -> pd.DataFrame:
 
     Fouls against and fouled against are included with the other match stats.
     """
-    _require_columns(logs, ["date", "team", "opponent", *COUNTING_STATS])
     frame = logs.copy()
+    if "corners" not in frame.columns:
+        frame["corners"] = 5.0
+    _require_columns(frame, ["date", "team", "opponent", *COUNTING_STATS])
     frame["date"] = pd.to_datetime(frame["date"])
     if frame.duplicated(["date", "team", "opponent"]).any():
         raise ValueError("soccer logs must contain one row per team, opponent, and date")

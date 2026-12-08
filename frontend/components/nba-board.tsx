@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { GameLogChart } from "@/components/game-log-chart";
+import { TrackStatButton } from "@/components/track-stat-button";
 import { fetchPlayerDetail, fetchPlayers, type NbaQuery } from "@/lib/api";
+import { NBA_WATCH_STATS } from "@/lib/watchlist";
 import {
   LOOKBACKS,
   STATS,
@@ -344,7 +346,19 @@ export function NbaBoard({ dataVersion = 0 }: { dataVersion?: number }) {
 
         <aside className="space-y-4">
           <article className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-5">
-            <p className="text-xs font-medium tracking-wide text-emerald-200/80 uppercase">ML projection</p>
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs font-medium tracking-wide text-emerald-200/80 uppercase">ML projection</p>
+              <TrackStatButton
+                sport="nba"
+                matchId={detail?.player_id ?? selected?.player_id ?? ""}
+                title={detail?.player ?? selected?.player ?? "Player"}
+                options={NBA_WATCH_STATS.map((market) => ({
+                  statKey: market.statKey,
+                  statLabel: market.statLabel,
+                  defaultLine: market.statKey === stat ? Number(detail?.projection.predicted_value ?? line) : Number(line),
+                }))}
+              />
+            </div>
             <p className="mt-2 text-4xl font-semibold tracking-tight text-white">
               {formatNumber(detail?.projection.predicted_value)}
               <span className="ml-2 text-base font-medium text-emerald-100/80">{stat}</span>

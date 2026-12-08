@@ -37,6 +37,9 @@ SOCCER_LABELS = {
     "combined_fouls": "Combined Total Fouls",
     "home_team_shots": "Home Team Shots",
     "away_team_shots": "Away Team Shots",
+    "combined_corners": "Combined Total Corners",
+    "home_team_corners": "Home Team Corners",
+    "away_team_corners": "Away Team Corners",
 }
 
 
@@ -47,6 +50,7 @@ async def lifespan(_app: FastAPI):
 
     Base.metadata.create_all(bind=engine)
     init_db()
+    _ensure_sqlite_upgrades()
     if _history_empty():
         start_background_sync("all")
     yield
@@ -235,6 +239,8 @@ def soccer_predictions(
                 "live_away_shots": _optional_float(slate.get("live_away_shots")),
                 "live_home_fouls": _optional_float(slate.get("live_home_fouls")),
                 "live_away_fouls": _optional_float(slate.get("live_away_fouls")),
+                "live_home_corners": _optional_float(slate.get("live_home_corners")),
+                "live_away_corners": _optional_float(slate.get("live_away_corners")),
                 "kickoff_time": stored_date_text(slate.get("kickoff_time")),
                 "home_averages": _empty_team_form(),
                 "away_averages": _empty_team_form(),
@@ -464,6 +470,41 @@ def _log_soccer_fixture_counts(db: Session, game_day: date) -> None:
         )
 
 
+def _ensure_sqlite_upgrades() -> None:
+    """Add columns introduced after the first SQLite file was created.
+
+    ``create_all`` does not alter an existing table. A missing ``corners``
+    column would crash the next read, so each boot checks and applies
+    ``ALTER TABLE`` only when the column is absent.
+    """
+    upgrades = (
+        ("soccer_matches", "corners", "INTEGER NOT NULL DEFAULT 0"),
+        ("scheduled_matchups", "live_home_corners", "FLOAT"),
+        ("scheduled_matchups", "live_away_corners", "FLOAT"),
+    )
+    with engine.begin() as connection:
+        for table, name, declaration in upgrades:
+            existing = {
+                row[1] for row in connection.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            }
+            if existing and name not in existing:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"))
+        _backfill_missing_corners(connection)
+
+
+def _backfill_missing_corners(connection: object) -> None:
+    """Give pre-corner history the 5.0 per-team fallback once.
+
+    Adding the column fills every old row with 0. That is a missing stat, not a
+    real corner count, and it would zero out every projection. After any match
+    stores a non-zero corner total, later boots leave the table alone.
+    """
+    row = connection.execute(text("SELECT COUNT(*), COALESCE(SUM(corners), 0) FROM soccer_matches")).fetchone()  # type: ignore[attr-defined]
+    if row is None or not row[0] or row[1]:
+        return
+    connection.execute(text("UPDATE soccer_matches SET corners = 5 WHERE corners = 0"))  # type: ignore[attr-defined]
+
+
 def _parse_query_date(value: str | None) -> date:
     if value is None or not str(value).strip():
         return date.today()
@@ -492,6 +533,10 @@ def _empty_team_form() -> dict[str, None]:
         "fouls_L10": None,
         "fouls_drawn_L5": None,
         "fouls_drawn_L10": None,
+        "corners_L5": None,
+        "corners_L10": None,
+        "corners_allowed_L5": None,
+        "corners_allowed_L10": None,
     }
 
 

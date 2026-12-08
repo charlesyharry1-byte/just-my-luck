@@ -42,6 +42,7 @@ _ADDED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("starters", "VARCHAR NOT NULL DEFAULT '[]'"),
         ("player_stats", "VARCHAR NOT NULL DEFAULT '[]'"),
         ("kickoff_time", "VARCHAR NOT NULL DEFAULT ''"),
+        ("corners", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "predictions": (("competition", "VARCHAR NOT NULL DEFAULT ''"),),
     "nba_player_games": (
@@ -56,6 +57,8 @@ _ADDED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("live_away_shots", "FLOAT"),
         ("live_home_fouls", "FLOAT"),
         ("live_away_fouls", "FLOAT"),
+        ("live_home_corners", "FLOAT"),
+        ("live_away_corners", "FLOAT"),
         ("external_id", "VARCHAR NOT NULL DEFAULT ''"),
         ("kickoff_time", "VARCHAR NOT NULL DEFAULT ''"),
     ),

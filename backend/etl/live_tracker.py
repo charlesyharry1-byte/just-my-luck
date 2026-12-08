@@ -39,7 +39,7 @@ from etl.soccer_live import (
     parse_number,
     slate_match_date,
 )
-from ml.predictor import get_bundle, project_nba_from_row, project_soccer_match
+from ml.predictor import get_bundle, league_prior_soccer_projection, project_nba_from_row, project_soccer_match
 from ml.train_models import build_nba_feature_frame
 from models import NbaGame, NbaPlayerGame, ScheduledMatchup, SoccerMatch
 
@@ -47,6 +47,7 @@ DISCLAIMER = "Predictions are statistical estimates, not financial or betting ad
 TRACKER_MARKETS: tuple[str, ...] = ("PTS", "REB", "AST", "3PM", "PRA")
 SHOT_EVENTS = frozenset({"shot", "shot_on_target", "goal"})
 FOUL_EVENTS = frozenset({"foul", "card_foul"})
+CORNER_EVENTS = frozenset({"corner"})
 EVENT_KEYS = ("plays", "keyEvents", "commentary", "comments", "playByPlay", "allPlays")
 ISO_DURATION = re.compile(r"PT(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+(?:\.\d+)?)S)?", re.IGNORECASE)
 CLOCK_LABEL = re.compile(r"(?P<minute>\d+)\s*['′’]?\s*(?:\+\s*(?P<extra>\d+)\s*['′’]?)?")
@@ -194,17 +195,19 @@ def chart_minute(minute: int, stoppage: int) -> float:
 
 
 def classify_event(type_name: str, detail: str, description: str) -> str | None:
-    """Map a feed row onto shot, shot_on_target, goal, foul, or card_foul."""
+    """Map a feed row onto shot, shot_on_target, goal, foul, card_foul, or corner."""
     kind = type_name.casefold().strip()
     info = f"{detail} {description}".casefold()
     blob = f"{kind} {info}"
     if any(token in blob for token in ("substitution", "kick off", "kickoff", "end of ", "half time", "halftime", "full time", "var review")):
-        if "card" not in blob and "foul" not in blob and "shot" not in blob and "goal" not in blob:
+        if "card" not in blob and "foul" not in blob and "shot" not in blob and "goal" not in blob and "corner" not in blob:
             return None
     if "disallow" in blob or "no goal" in blob or "goal cancelled" in blob:
         return None
     if "goal kick" in blob or "goal-kick" in blob:
         return None
+    if "corner" in kind or "corner" in info:
+        return "corner"
     if "missed penalty" in blob:
         return "shot"
     if "yellow card" in blob or "red card" in blob or kind in {"card", "yellow card", "red card"}:
@@ -356,9 +359,9 @@ def extract_timeline_events(payload: object, home_team: str, away_team: str) -> 
 
 
 def with_running_totals(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sort events and attach the shot and foul counts after each one."""
+    """Sort events and attach the shot, foul, and corner counts after each one."""
     ordered = sorted(events, key=lambda item: (item["chart_minute"], item["minute"], item["stoppage"], item.get("_order", 0)))
-    home_shots = away_shots = home_fouls = away_fouls = 0
+    home_shots = away_shots = home_fouls = away_fouls = home_corners = away_corners = 0
     stamped: list[dict[str, Any]] = []
     for event in ordered:
         if event["event_type"] in SHOT_EVENTS:
@@ -371,6 +374,11 @@ def with_running_totals(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 home_fouls += 1
             else:
                 away_fouls += 1
+        if event["event_type"] in CORNER_EVENTS:
+            if event["team"] == "home":
+                home_corners += 1
+            else:
+                away_corners += 1
         running = {
             "home_shots": home_shots,
             "away_shots": away_shots,
@@ -378,9 +386,45 @@ def with_running_totals(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "home_fouls": home_fouls,
             "away_fouls": away_fouls,
             "combined_fouls": home_fouls + away_fouls,
+            "home_corners": home_corners,
+            "away_corners": away_corners,
+            "combined_corners": home_corners + away_corners,
         }
         stamped.append({key: value for key, value in event.items() if key != "_order"} | {"running": running})
     return stamped
+
+
+def _corner_totals_from_summary(summary: dict[str, Any]) -> dict[str, int] | None:
+    """Read live corner counts from ESPN team statistics when the feed has them."""
+    teams = ((summary.get("boxscore") or {}).get("teams") or [])
+    found: dict[str, float] = {}
+    for team in teams:
+        if not isinstance(team, dict):
+            continue
+        side = str(team.get("homeAway") or "")
+        stats: dict[str, float | None] = {}
+        for item in team.get("statistics") or []:
+            if isinstance(item, dict):
+                stats[str(item.get("name"))] = parse_number(item.get("displayValue", item.get("value")))
+        value = next((stats[name] for name in ("wonCorners", "corners", "cornerKicks") if stats.get(name) is not None), None)
+        if side in {"home", "away"} and value is not None:
+            found[side] = float(value)
+    if not found:
+        return None
+    home = int(round(found.get("home", 0.0)))
+    away = int(round(found.get("away", 0.0)))
+    return {"home_corners": home, "away_corners": away}
+
+
+def _apply_corner_box(payload: dict[str, Any], corners: object) -> dict[str, Any]:
+    if not isinstance(corners, dict):
+        return payload
+    home = int(corners.get("home_corners") or 0)
+    away = int(corners.get("away_corners") or 0)
+    payload["home_corners"] = home
+    payload["away_corners"] = away
+    payload["combined_corners"] = home + away
+    return payload
 
 
 def event_totals(events: list[dict[str, Any]]) -> dict[str, int]:
@@ -393,29 +437,50 @@ def event_totals(events: list[dict[str, Any]]) -> dict[str, int]:
             "home_fouls": 0,
             "away_fouls": 0,
             "combined_fouls": 0,
+            "home_corners": 0,
+            "away_corners": 0,
+            "combined_corners": 0,
         }
     running = events[-1]["running"]
-    return {key: int(running[key]) for key in ("home_shots", "away_shots", "combined_shots", "home_fouls", "away_fouls", "combined_fouls")}
+    return {
+        key: int(running[key])
+        for key in (
+            "home_shots",
+            "away_shots",
+            "combined_shots",
+            "home_fouls",
+            "away_fouls",
+            "combined_fouls",
+            "home_corners",
+            "away_corners",
+            "combined_corners",
+        )
+    }
 
 
 def cumulative_series(events: list[dict[str, Any]], end_minute: int) -> list[dict[str, int]]:
-    """Step the combined shot and foul counts from kickoff through ``end_minute``."""
+    """Step the combined shot, foul, and corner counts from kickoff through ``end_minute``."""
     end = max(int(end_minute), 0)
     shots_at: dict[int, int] = {}
     fouls_at: dict[int, int] = {}
+    corners_at: dict[int, int] = {}
     for event in events:
         bucket = int(math.floor(event["chart_minute"]))
         shots_at[bucket] = int(event["running"]["combined_shots"])
         fouls_at[bucket] = int(event["running"]["combined_fouls"])
+        corners_at[bucket] = int(event["running"]["combined_corners"])
     series: list[dict[str, int]] = []
     shots = 0
     fouls = 0
+    corners = 0
     for minute in range(0, end + 1):
         if minute in shots_at:
             shots = shots_at[minute]
         if minute in fouls_at:
             fouls = fouls_at[minute]
-        series.append({"minute": minute, "shots": shots, "fouls": fouls})
+        if minute in corners_at:
+            corners = corners_at[minute]
+        series.append({"minute": minute, "shots": shots, "fouls": fouls, "corners": corners})
     return series
 
 
@@ -610,6 +675,7 @@ def build_soccer_tracker(db: Session, match_id: str) -> dict[str, Any]:
         projections=projections,
         event_source=fetched["event_source"],
     )
+    payload = _apply_corner_box(payload, fetched.get("corners"))
     if fetched["status"] == "Live" and not fetched["events"]:
         payload["message"] = "The match is live. Shot and foul events will appear as the feed posts them."
     elif fetched["status"] == "Final" and not fetched["events"]:
@@ -648,19 +714,21 @@ def _find_soccer_match(db: Session, match_id: str) -> dict[str, Any] | None:
 
 def _soccer_projections(db: Session, match: dict[str, Any]) -> dict[str, Any] | None:
     history = read_frame(db, SoccerMatch)
-    if history.empty:
-        return None
     referee = str(match.get("referee") or "").strip() or "Unlisted"
-    try:
-        projected = project_soccer_match(
-            history,
-            home_team=str(match["home_team"]),
-            away_team=str(match["away_team"]),
-            referee=referee,
-            game_date=_as_date(match["game_date"]),
-        )
-    except (FileNotFoundError, ValueError):
-        return None
+    projected: dict[str, Any] | None
+    if history.empty:
+        projected = league_prior_soccer_projection()
+    else:
+        try:
+            projected = project_soccer_match(
+                history,
+                home_team=str(match["home_team"]),
+                away_team=str(match["away_team"]),
+                referee=referee,
+                game_date=_as_date(match["game_date"]),
+            )
+        except (FileNotFoundError, ValueError):
+            projected = league_prior_soccer_projection()
     return {
         key: {
             "predicted_value": projection_line(value.predicted_value),
@@ -723,6 +791,7 @@ def _fetch_espn_events(slug: str, event_id: str, home_team: str, away_team: str)
             "live_score": None,
             "events": [],
             "event_source": "espn",
+            "corners": None,
         }
     return {
         "state": "live",
@@ -732,6 +801,7 @@ def _fetch_espn_events(slug: str, event_id: str, home_team: str, away_team: str)
         "live_score": live_score,
         "events": events,
         "event_source": "espn",
+        "corners": _corner_totals_from_summary(summary),
     }
 
 

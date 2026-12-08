@@ -33,6 +33,7 @@ RECENT_FALLBACK_DAYS = 7
 ESPN_CONCURRENCY = 2
 REGULAR_START_RATE = 0.60
 MIN_REGULAR_SAMPLE = 3
+HISTORICAL_CORNER_FALLBACK = 5.0
 STARTER_LOOKBACK = 10
 CONTEXT_BACKFILL_LIMIT = 20
 
@@ -90,6 +91,8 @@ class SoccerFixture:
     away_shots_on_target: float | None = None
     home_fouls: float | None = None
     away_fouls: float | None = None
+    home_corners: float | None = None
+    away_corners: float | None = None
     home_xg: float | None = None
     away_xg: float | None = None
     event_id: str = ""
@@ -292,6 +295,22 @@ def parse_number(value: object) -> float | None:
         return None
 
 
+def _stat_corner(stats: dict[str, float | None]) -> float | None:
+    """Read ESPN's corner count from ``wonCorners`` or ``corners``."""
+    for name in ("wonCorners", "corners", "cornerKicks"):
+        value = stats.get(name)
+        if value is not None:
+            return value
+    return None
+
+
+def historical_corner_count(value: float | None) -> float:
+    """Corners stored on a completed match, or 5.0 when the feed omitted them."""
+    if value is None:
+        return HISTORICAL_CORNER_FALLBACK
+    return float(value)
+
+
 def parse_espn_event(competition: Competition, event: dict[str, Any]) -> SoccerFixture:
     """Build a fixture from one ESPN scoreboard event, without shot counts."""
     block = (event.get("competitions") or [{}])[0]
@@ -376,6 +395,8 @@ def parse_espn_summary(fixture: SoccerFixture, payload: dict[str, Any]) -> Socce
         away_shots_on_target=away.get("shotsOnTarget"),
         home_fouls=home.get("foulsCommitted"),
         away_fouls=away.get("foulsCommitted"),
+        home_corners=_stat_corner(home),
+        away_corners=_stat_corner(away),
         home_xg=home.get("expectedGoals"),
         away_xg=away.get("expectedGoals"),
         home_sheet=home_sheet,
@@ -600,6 +621,8 @@ def apply_api_statistics(fixture: SoccerFixture, payload: dict[str, Any]) -> Soc
         away_shots_on_target=pick(fixture.away_team, "Shots on Goal"),
         home_fouls=pick(fixture.home_team, "Fouls"),
         away_fouls=pick(fixture.away_team, "Fouls"),
+        home_corners=pick(fixture.home_team, "Corner Kicks"),
+        away_corners=pick(fixture.away_team, "Corner Kicks"),
         home_xg=pick(fixture.home_team, "expected_goals"),
         away_xg=pick(fixture.away_team, "expected_goals"),
         home_sheet=replace(
@@ -730,6 +753,8 @@ def recent_completed_fixtures(session: Session, today: date) -> list[SoccerFixtu
                 away_shots_on_target=float(away.shots_on_target) if away is not None else None,
                 home_fouls=float(home.fouls),
                 away_fouls=float(away.fouls) if away is not None else None,
+                home_corners=float(home.corners),
+                away_corners=float(away.corners) if away is not None else None,
                 home_xg=float(home.xg),
                 away_xg=float(away.xg) if away is not None else None,
                 provider=cache_key.split(":", 1)[0] if ":" in cache_key else "espn",
@@ -1146,6 +1171,7 @@ def _match_rows(
             fixture.home_shots or 0.0,
             fixture.home_fouls or 0.0,
             fixture.away_fouls or 0.0,
+            historical_corner_count(fixture.home_corners),
             home_shots_on_target,
             home_xg,
             fixture.home_sheet,
@@ -1158,6 +1184,7 @@ def _match_rows(
             fixture.away_shots or 0.0,
             fixture.away_fouls or 0.0,
             fixture.home_fouls or 0.0,
+            historical_corner_count(fixture.away_corners),
             away_shots_on_target,
             away_xg,
             fixture.away_sheet,
@@ -1166,7 +1193,7 @@ def _match_rows(
     rows: list[SoccerMatch] = []
     stored_day = normalize_match_date(fixture.kickoff or fixture.game_date)
     kickoff_time = format_kickoff_iso(fixture.kickoff)
-    for team, opponent, is_home, goals, shots, fouls, fouled, shots_on_target, xg, sheet in pairs:
+    for team, opponent, is_home, goals, shots, fouls, fouled, corners, shots_on_target, xg, sheet in pairs:
         sent_off = [player.name for player in sheet.players if player.red_cards > 0]
         missing = detect_missing_regulars(history.get(team, []), sheet.starters, sent_off)
         rows.append(
@@ -1178,6 +1205,7 @@ def _match_rows(
                 is_home=is_home,
                 goals=float(goals),
                 shots=float(shots),
+                corners=int(round(corners)),
                 fouls=int(round(fouls)),
                 fouled=float(fouled),
                 shots_on_target=float(shots_on_target),
@@ -1227,6 +1255,8 @@ def _replace_slate(session: Session, fixtures: list[SoccerFixture], today: date)
                 live_away_shots=fixture.away_shots,
                 live_home_fouls=fixture.home_fouls,
                 live_away_fouls=fixture.away_fouls,
+                live_home_corners=fixture.home_corners,
+                live_away_corners=fixture.away_corners,
                 external_id=fixture.cache_key,
                 kickoff_time=format_kickoff_iso(fixture.kickoff),
             )

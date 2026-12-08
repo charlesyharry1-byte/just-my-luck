@@ -541,6 +541,7 @@ def _attacking_stats(rng: np.random.Generator) -> dict[str, float]:
         "shots_on_target": float(shots_on_target),
         "xg": xg,
         "fouls": float(fouls),
+        "corners": float(int(rng.integers(2, 12))),
     }
 
 
@@ -563,6 +564,7 @@ def _soccer_row(
         "is_home": is_home,
         "goals": stats["goals"],
         "shots": stats["shots"],
+        "corners": int(stats.get("corners", 5)),
         "fouls": int(stats["fouls"]),
         "fouled": float(fouled),
         "shots_on_target": stats["shots_on_target"],
@@ -663,6 +665,7 @@ def _soccer_models(matches: pd.DataFrame) -> list[SoccerMatch]:
         "is_home",
         "goals",
         "shots",
+        "corners",
         "fouls",
         "fouled",
         "shots_on_target",

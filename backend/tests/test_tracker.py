@@ -115,6 +115,7 @@ def test_espn_and_api_football_events_become_a_timeline() -> None:
     assert totals["away_fouls"] == 1
     assert totals["combined_fouls"] == 2
     assert classify_event("Card", "Yellow Card", "") == "card_foul"
+    assert classify_event("Corner", "", "Corner taken by Saka") == "corner"
     api_events = extract_timeline_events(
         {
             "response": [
@@ -135,7 +136,7 @@ def test_espn_and_api_football_events_become_a_timeline() -> None:
     assert api_events[0]["minute_label"] == "45+2'"
     assert api_events[0]["team"] == "away"
     series = cumulative_series(events, 45)
-    assert series[0] == {"minute": 0, "shots": 0, "fouls": 0}
+    assert series[0] == {"minute": 0, "shots": 0, "fouls": 0, "corners": 0}
     assert series[12]["shots"] == 1
     assert series[-1]["fouls"] == 2
 
@@ -181,6 +182,9 @@ def test_pre_match_timeline_is_empty_through_ninety() -> None:
     assert payload["events"] == []
     assert payload["combined_shots"] == 0
     assert payload["combined_fouls"] == 0
+    assert payload["combined_corners"] == 0
+    assert payload["home_corners"] == 0
+    assert payload["away_corners"] == 0
     assert payload["series"][0]["minute"] == 0
     assert payload["series"][-1]["minute"] == 90
     assert payload["message"]

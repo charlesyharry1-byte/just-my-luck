@@ -13,6 +13,7 @@ import {
 } from "recharts";
 
 import { fetchNbaTracker, fetchSoccerTracker, fetchSoccerTrackerSlate } from "@/lib/api";
+import { removeWatchItem, updateWatchTarget, useWatchlist, type WatchItem } from "@/lib/watchlist";
 import {
   SOCCER_COMPETITIONS,
   TRACKER_MARKETS,
@@ -33,6 +34,7 @@ const EVENT_LABELS: Record<SoccerTrackerEvent["event_type"], string> = {
   goal: "Goal",
   foul: "Foul",
   card_foul: "Card foul",
+  corner: "Corner",
 };
 
 function statusFor(current: number, line: number, projected: number): TrackerStatus {
@@ -292,8 +294,10 @@ function EventVisualizer({
   const axisMax = Math.max(90, ...detail.events.map((event) => event.chart_minute), ...detail.series.map((point) => point.minute));
   const xAt = (minute: number) => padLeft + (minute / axisMax) * (width - padLeft - padRight);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [showCorners, setShowCorners] = useState(true);
+  const visibleEvents = showCorners ? detail.events : detail.events.filter((event) => event.event_type !== "corner");
   const shownId = pinnedId ?? activeId;
-  const active = detail.events.find((event) => event.id === shownId) ?? null;
+  const active = visibleEvents.find((event) => event.id === shownId) ?? null;
   useEffect(() => {
     setPinnedId(null);
   }, [detail.match_id]);
@@ -317,6 +321,16 @@ function EventVisualizer({
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block h-0 w-0 border-x-[5px] border-b-[8px] border-x-transparent border-b-rose-400" /> Card fouls
         </span>
+        <button
+          type="button"
+          onClick={() => setShowCorners((current) => !current)}
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 ${showCorners ? "bg-cyan-400/15 text-cyan-100" : "text-zinc-500"}`}
+          aria-pressed={showCorners}
+        >
+          <span className="h-2.5 w-2.5 rotate-45 bg-cyan-300" />
+          <span className="h-2.5 w-2.5 rotate-45 bg-purple-400" />
+          Corners
+        </button>
       </div>
       <div className="overflow-x-auto overscroll-x-contain">
       <svg viewBox={`0 0 ${width} ${height}`} className="h-auto min-w-[520px] w-full" role="img" aria-label="Match event timeline from 0 to 90 plus">
@@ -340,12 +354,12 @@ function EventVisualizer({
             </text>
           </g>
         ))}
-        {detail.events.map((event) => (
+        {visibleEvents.map((event) => (
           <EventMarker
             key={event.id}
             event={event}
             x={xAt(event.chart_minute)}
-            y={markerY(event, detail.events)}
+            y={markerY(event, visibleEvents)}
             active={event.id === shownId}
             pinned={event.id === pinnedId}
             onActive={onActive}
@@ -359,7 +373,7 @@ function EventVisualizer({
         <p className="px-2 pb-2 text-sm text-zinc-400">
           {detail.state === "pre_match"
             ? "Pre-match. Markers will land on the timeline after kickoff."
-            : "No shot or foul events have been posted for this match yet."}
+            : "No shot, foul, or corner events have been posted for this match yet."}
         </p>
       ) : null}
     </div>
@@ -384,8 +398,10 @@ function EventMarker({
   onPin: (id: string) => void;
 }) {
   const shot = event.event_type === "shot" || event.event_type === "shot_on_target" || event.event_type === "goal";
+  const corner = event.event_type === "corner";
   const home = event.team === "home";
   const shotColor = home ? "#34d399" : "#67e8f9";
+  const cornerColor = home ? "#22d3ee" : "#c084fc";
   const foulColor = event.event_type === "card_foul" ? "#fb7185" : "#fbbf24";
   return (
     <g
@@ -419,7 +435,19 @@ function EventMarker({
           <circle cx={x} cy={y} r={5.5} fill={shotColor} stroke={active ? "#ffffff" : "transparent"} strokeWidth={1.4} />
         </>
       ) : null}
-      {!shot ? (
+      {corner ? (
+        <rect
+          x={x - 5}
+          y={y - 5}
+          width={10}
+          height={10}
+          transform={`rotate(45 ${x} ${y})`}
+          fill={cornerColor}
+          stroke={active ? "#ffffff" : "transparent"}
+          strokeWidth={1.2}
+        />
+      ) : null}
+      {!shot && !corner ? (
         <polygon
           points={home ? `${x},${y - 7} ${x - 6.5},${y + 6} ${x + 6.5},${y + 6}` : `${x},${y + 7} ${x - 6.5},${y - 6} ${x + 6.5},${y - 6}`}
           fill={foulColor}
@@ -444,7 +472,8 @@ function EventTooltip({ event }: { event: SoccerTrackerEvent }) {
       <p className="mt-1 text-zinc-400">{event.description}</p>
       <p className="mt-1 text-zinc-300">
         Shots {event.running.combined_shots} ({event.running.home_shots}-{event.running.away_shots}) · Fouls{" "}
-        {event.running.combined_fouls} ({event.running.home_fouls}-{event.running.away_fouls})
+        {event.running.combined_fouls} ({event.running.home_fouls}-{event.running.away_fouls}) · Corners{" "}
+        {event.running.combined_corners} ({event.running.home_corners}-{event.running.away_corners})
       </p>
     </div>
   );
@@ -456,7 +485,7 @@ function SeriesTooltip({
   label,
 }: {
   active?: boolean;
-  payload?: Array<{ payload: { minute: number; shots: number; fouls: number } }>;
+  payload?: Array<{ payload: { minute: number; shots: number; fouls: number; corners: number } }>;
   label?: number;
 }) {
   if (!active || !payload?.length) {
@@ -468,6 +497,7 @@ function SeriesTooltip({
       <p className="font-semibold text-zinc-50">{label ?? row.minute}&apos;</p>
       <p className="mt-1 text-emerald-300">Shots {row.shots}</p>
       <p className="text-amber-200">Fouls {row.fouls}</p>
+      <p className="text-cyan-200">Corners {row.corners}</p>
     </div>
   );
 }
@@ -589,10 +619,13 @@ function SoccerTracker({
             <ProgressCard label="Combined Fouls" current={detail.combined_fouls} projected={detail.projections?.combined_fouls.predicted_value ?? null} />
             <ProgressCard label="Home Shots" current={detail.home_shots} projected={detail.projections?.home_team_shots.predicted_value ?? null} />
             <ProgressCard label="Away Shots" current={detail.away_shots} projected={detail.projections?.away_team_shots.predicted_value ?? null} />
+            <ProgressCard label="Combined Corners" current={detail.combined_corners} projected={detail.projections?.combined_corners?.predicted_value ?? null} />
+            <ProgressCard label="Home Corners" current={detail.home_corners} projected={detail.projections?.home_team_corners?.predicted_value ?? null} />
+            <ProgressCard label="Away Corners" current={detail.away_corners} projected={detail.projections?.away_team_corners?.predicted_value ?? null} />
           </div>
           <EventVisualizer detail={detail} activeId={activeId} onActive={setActiveId} />
           <div className="h-64 min-w-0 rounded-2xl border border-white/10 bg-[#0c1219] p-3">
-            <p className="px-2 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Cumulative shots and fouls</p>
+            <p className="px-2 text-[11px] font-medium tracking-wide text-zinc-400 uppercase">Cumulative shots, fouls, and corners</p>
             <ResponsiveContainer width="100%" height="90%">
               <AreaChart data={detail.series} margin={{ top: 16, right: 12, left: 0, bottom: 0 }}>
                 <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
@@ -616,6 +649,7 @@ function SoccerTracker({
                 ) : null}
                 <Area type="stepAfter" dataKey="shots" name="Shots" stroke="#34d399" fill="#34d399" fillOpacity={0.16} />
                 <Area type="stepAfter" dataKey="fouls" name="Fouls" stroke="#fbbf24" fill="#fbbf24" fillOpacity={0.12} />
+                <Area type="stepAfter" dataKey="corners" name="Corners" stroke="#22d3ee" fill="#22d3ee" fillOpacity={0.1} />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -627,6 +661,144 @@ function SoccerTracker({
         <p className="text-sm text-zinc-400">Loading the match timeline…</p>
       ) : null}
     </div>
+  );
+}
+
+function soccerLiveValue(detail: SoccerTrackerDetail, statKey: string): number {
+  const values: Record<string, number> = {
+    combined_corners: detail.combined_corners,
+    home_corners: detail.home_corners,
+    away_corners: detail.away_corners,
+    combined_shots: detail.combined_shots,
+    home_shots: detail.home_shots,
+    away_shots: detail.away_shots,
+    combined_fouls: detail.combined_fouls,
+  };
+  return values[statKey] ?? 0;
+}
+
+function nbaLiveValue(nba: NbaTrackerResponse | null, item: WatchItem): { current: number; clock: string } {
+  if (!nba) {
+    return { current: 0, clock: "Waiting for games" };
+  }
+  for (const game of nba.games) {
+    const player = game.players.find((row) => row.player_id === item.matchId || row.player === item.title);
+    if (!player) {
+      continue;
+    }
+    const market = player.markets.find((row) => row.stat === item.statKey);
+    const clock = [game.status_text, game.game_clock].filter(Boolean).join(" · ");
+    return { current: market?.current ?? 0, clock: clock || game.status };
+  }
+  return { current: 0, clock: "Not in the live slate" };
+}
+
+function TrackedWatchlist({ nba, refreshKey }: { nba: NbaTrackerResponse | null; refreshKey: string }) {
+  const stored = useWatchlist();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const items = mounted ? stored : [];
+  const [details, setDetails] = useState<Record<string, SoccerTrackerDetail>>({});
+  const soccerKey = items
+    .filter((item) => item.sport === "soccer")
+    .map((item) => item.matchId)
+    .filter((matchId, index, all) => all.indexOf(matchId) === index)
+    .join("|");
+
+  useEffect(() => {
+    const ids = soccerKey ? soccerKey.split("|") : [];
+    if (ids.length === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    Promise.all(
+      ids.map(async (matchId) => {
+        try {
+          const detail = await fetchSoccerTracker(matchId, controller.signal);
+          return [matchId, detail] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((rows) => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const next: Record<string, SoccerTrackerDetail> = {};
+      for (const row of rows) {
+        if (row) {
+          next[row[0]] = row[1];
+        }
+      }
+      setDetails(next);
+    });
+    return () => controller.abort();
+  }, [soccerKey, refreshKey]);
+
+  return (
+    <section className="rounded-2xl border border-amber-300/20 bg-amber-300/5 p-4">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold tracking-wide text-amber-100 uppercase">My Tracked Watchlist</h2>
+        <p className="text-xs text-zinc-400">{items.length} pinned</p>
+      </div>
+      {items.length === 0 ? (
+        <p className="mt-3 text-sm text-zinc-400">Pin a stat with ★ Track Stat on a soccer match or NBA player card. Pins stay in this browser.</p>
+      ) : (
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          {items.map((item) => {
+            const soccer = item.sport === "soccer" ? details[item.matchId] : null;
+            const nbaLive = item.sport === "nba" ? nbaLiveValue(nba, item) : null;
+            const current = soccer ? soccerLiveValue(soccer, item.statKey) : (nbaLive?.current ?? 0);
+            const clock = soccer ? (soccer.state === "pre_match" ? "Pre-match" : soccer.minute_label) : (nbaLive?.clock ?? "—");
+            const target = item.targetLine > 0 ? item.targetLine : 0;
+            const width = target > 0 ? Math.max(0, Math.min(100, (current / target) * 100)) : 0;
+            const cleared = target > 0 && current >= target;
+            return (
+              <article key={item.id} className="rounded-2xl border border-white/10 bg-[#0c1219] p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-zinc-50">{item.title}</p>
+                    <p className="text-xs text-zinc-400">
+                      {item.statLabel} · {clock}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeWatchItem(item.id)}
+                    className="min-h-11 min-w-11 rounded-full text-sm text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                    aria-label={`Remove ${item.title} ${item.statLabel}`}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <p className="mt-2 text-lg font-semibold text-zinc-50">
+                  {current}
+                  <span className="ml-2 text-sm font-medium text-zinc-400">/ {target.toFixed(1)} target</span>
+                </p>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className={`h-full rounded-full transition-all duration-700 ${cleared ? "bg-emerald-400" : "bg-amber-400"}`}
+                    style={{ width: `${width}%` }}
+                  />
+                </div>
+                <label className="mt-3 flex items-center gap-2 text-xs text-zinc-400">
+                  Target
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={item.targetLine}
+                    onChange={(event) => updateWatchTarget(item.id, Number(event.target.value))}
+                    className="min-h-11 w-24 rounded-xl border border-white/10 bg-black/30 px-2 text-sm text-zinc-50 sm:min-h-0 sm:py-1"
+                  />
+                </label>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -716,6 +888,7 @@ export function MatchTracker({ autoRefresh = false, dataVersion = 0 }: { autoRef
 
   return (
     <div className="min-w-0 space-y-4">
+      <TrackedWatchlist nba={nba} refreshKey={`${dataVersion}-${tick}`} />
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-full bg-white/5 p-1 sm:overflow-visible" role="tablist" aria-label="Tracker sport">
           {(

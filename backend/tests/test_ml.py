@@ -10,6 +10,7 @@ import pytest
 from etl.nba_features import COMBO_COMPONENTS
 from etl.seed_data import build_soccer_history
 from ml.predictor import (
+    LEAGUE_AVG_CORNERS,
     LEAGUE_AVG_FOULS,
     LEAGUE_AVG_SHOTS,
     SoccerFormIndex,
@@ -34,7 +35,13 @@ TODAY = date(2026, 12, 5)
 
 def test_model_targets_cover_the_combo_props() -> None:
     assert set(NBA_TARGETS) | set(NBA_COMBOS) == set(COMBO_COMPONENTS)
-    assert set(SOCCER_TARGETS) == {"combined_shots", "combined_fouls", "team_shots"}
+    assert set(SOCCER_TARGETS) == {
+        "combined_shots",
+        "combined_fouls",
+        "team_shots",
+        "combined_corners",
+        "team_corners",
+    }
 
 
 def test_nba_features_exclude_the_current_game_and_same_day_defense() -> None:
@@ -100,6 +107,8 @@ def test_soccer_upcoming_form_uses_prior_matches_only() -> None:
     assert empty[0]["predictions"]["combined_fouls"].predicted_value == pytest.approx(LEAGUE_AVG_FOULS * 2)
     assert empty[0]["predictions"]["home_team_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS)
     assert empty[0]["predictions"]["away_team_shots"].predicted_value == pytest.approx(LEAGUE_AVG_SHOTS)
+    assert empty[0]["predictions"]["combined_corners"].predicted_value == pytest.approx(LEAGUE_AVG_CORNERS * 2)
+    assert empty[0]["predictions"]["home_team_corners"].predicted_value == pytest.approx(LEAGUE_AVG_CORNERS)
     with_history = project_soccer_slate(
         matches,
         [("Newly Promoted", "Also New", "Unlisted", TODAY)],

@@ -39,6 +39,7 @@ class SoccerMatch(Base):
     is_home: Mapped[bool] = mapped_column(Boolean, nullable=False)
     goals: Mapped[float] = mapped_column(Float, nullable=False)
     shots: Mapped[float] = mapped_column(Float, nullable=False)
+    corners: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     fouls: Mapped[int] = mapped_column(Integer, nullable=False)
     fouled: Mapped[float] = mapped_column(Float, nullable=False)
     shots_on_target: Mapped[float] = mapped_column(Float, nullable=False)
@@ -114,6 +115,8 @@ class ScheduledMatchup(Base):
     live_away_shots: Mapped[float | None] = mapped_column(Float, nullable=True)
     live_home_fouls: Mapped[float | None] = mapped_column(Float, nullable=True)
     live_away_fouls: Mapped[float | None] = mapped_column(Float, nullable=True)
+    live_home_corners: Mapped[float | None] = mapped_column(Float, nullable=True)
+    live_away_corners: Mapped[float | None] = mapped_column(Float, nullable=True)
     external_id: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
     kickoff_time: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
 

@@ -31,6 +31,7 @@ def test_soccer_matches_columns() -> None:
         "is_home",
         "goals",
         "shots",
+        "corners",
         "fouls",
         "fouled",
         "shots_on_target",
@@ -46,6 +47,7 @@ def test_soccer_matches_columns() -> None:
         "kickoff_time",
     }
     assert isinstance(SoccerMatch.__table__.c.fouls.type, Integer)
+    assert isinstance(SoccerMatch.__table__.c.corners.type, Integer)
     assert isinstance(SoccerMatch.__table__.c.referee.type, String)
 
 

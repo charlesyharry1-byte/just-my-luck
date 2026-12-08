@@ -160,6 +160,9 @@ def test_soccer_predictions_cover_shots_and_fouls(client: TestClient) -> None:
         "combined_fouls": "Combined Total Fouls",
         "home_team_shots": "Home Team Shots",
         "away_team_shots": "Away Team Shots",
+        "combined_corners": "Combined Total Corners",
+        "home_team_corners": "Home Team Corners",
+        "away_team_corners": "Away Team Corners",
     }
     for match in body["matches"]:
         assert match["match_id"]
@@ -172,12 +175,16 @@ def test_soccer_predictions_cover_shots_and_fouls(client: TestClient) -> None:
         assert "live_away_shots" in match
         assert "live_home_fouls" in match
         assert "live_away_fouls" in match
+        assert "live_home_corners" in match
+        assert "live_away_corners" in match
         assert match["predictions"] is not None
         for side in ("home_averages", "away_averages"):
             assert match[side]["shots_L5"] is not None
             assert match[side]["shots_L10"] is not None
             assert match[side]["fouls_L5"] is not None
             assert match[side]["fouls_L10"] is not None
+            assert match[side]["corners_L5"] is not None
+            assert match[side]["corners_L10"] is not None
         assert match["referee_averages"]["fouls_per_game_L5"] is not None
         assert match["referee_averages"]["fouls_per_game_L10"] is not None
         for key, label in labels.items():

@@ -1,7 +1,7 @@
 """Train separate NBA and soccer LightGBM models and compare them with baselines.
 
 NBA targets are PTS, REB, AST, and 3PM. Combo props are sums of those models.
-Soccer targets are combined shots, combined fouls, and one team's shots.
+Soccer targets are combined shots, combined fouls, combined corners, one team's shots, and one team's corners.
 Soccer point models use a Poisson objective because the targets are counts.
 
 Every comparison is a chronological holdout. The saved artifacts are then
@@ -40,7 +40,13 @@ NBA_COMBOS: dict[str, tuple[str, ...]] = {
     "RA": ("REB", "AST"),
 }
 
-SOCCER_TARGETS: tuple[str, ...] = ("combined_shots", "combined_fouls", "team_shots")
+SOCCER_TARGETS: tuple[str, ...] = (
+    "combined_shots",
+    "combined_fouls",
+    "team_shots",
+    "combined_corners",
+    "team_corners",
+)
 
 COMBINED_SHOT_FEATURES: tuple[str, ...] = (
     "home_shots_L5",
@@ -77,16 +83,43 @@ TEAM_SHOT_FEATURES: tuple[str, ...] = (
     "opp_shots_allowed_L10",
     "is_home",
 )
+COMBINED_CORNER_FEATURES: tuple[str, ...] = (
+    "home_corners_L5",
+    "home_corners_L10",
+    "away_corners_L5",
+    "away_corners_L10",
+    "home_corners_allowed_L5",
+    "home_corners_allowed_L10",
+    "away_corners_allowed_L5",
+    "away_corners_allowed_L10",
+    "referee_avg_total_fouls_L5",
+    "referee_avg_total_fouls_L10",
+)
+TEAM_CORNER_FEATURES: tuple[str, ...] = (
+    "corners_for_L5",
+    "corners_for_L10",
+    "corners_allowed_L5",
+    "corners_allowed_L10",
+    "opp_corners_for_L5",
+    "opp_corners_for_L10",
+    "opp_corners_allowed_L5",
+    "opp_corners_allowed_L10",
+    "is_home",
+)
 
 SOCCER_FEATURE_COLUMNS: dict[str, tuple[str, ...]] = {
     "combined_shots": COMBINED_SHOT_FEATURES,
     "combined_fouls": COMBINED_FOUL_FEATURES,
     "team_shots": TEAM_SHOT_FEATURES,
+    "combined_corners": COMBINED_CORNER_FEATURES,
+    "team_corners": TEAM_CORNER_FEATURES,
 }
 SOCCER_BASELINES: dict[str, str] = {
     "combined_shots": "L5 shots for, both teams",
     "combined_fouls": "L5 fouls committed, both teams",
     "team_shots": "L5 shots for",
+    "combined_corners": "L5 corners for, both teams",
+    "team_corners": "L5 corners for",
 }
 
 
@@ -272,6 +305,19 @@ def build_team_shot_frame(featured: pd.DataFrame) -> pd.DataFrame:
     )
     opponent_form = opponent_form.drop_duplicates(["date", "opponent"], keep="last")
     merged = featured.merge(opponent_form, on=["date", "opponent"], how="left", validate="m:1")
+    corner_columns = ["corners_for_L5", "corners_for_L10", "corners_allowed_L5", "corners_allowed_L10"]
+    if all(column in featured.columns for column in corner_columns):
+        opponent_corners = featured.loc[:, ["date", "team", *corner_columns]].rename(
+            columns={
+                "team": "opponent",
+                "corners_for_L5": "opp_corners_for_L5",
+                "corners_for_L10": "opp_corners_for_L10",
+                "corners_allowed_L5": "opp_corners_allowed_L5",
+                "corners_allowed_L10": "opp_corners_allowed_L10",
+            }
+        )
+        opponent_corners = opponent_corners.drop_duplicates(["date", "opponent"], keep="last")
+        merged = merged.merge(opponent_corners, on=["date", "opponent"], how="left", validate="m:1")
     merged["is_home"] = merged["is_home"].astype(int)
     return merged
 
@@ -293,6 +339,7 @@ def build_match_frame(featured: pd.DataFrame) -> pd.DataFrame:
     merged["away_team"] = merged["home_opponent"]
     merged["combined_shots"] = merged["home_shots"].astype(float) + merged["away_shots"].astype(float)
     merged["combined_fouls"] = merged["home_fouls"].astype(float) + merged["away_fouls"].astype(float)
+    merged["combined_corners"] = merged["home_corners"].astype(float) + merged["away_corners"].astype(float)
     return merged
 
 
@@ -431,7 +478,7 @@ def train_soccer_models(
     artifact_dir: Path | None = None,
     n_estimators: int = 40,
 ) -> list[MetricReport]:
-    """Fit combined shots, combined fouls, and team shots models."""
+    """Fit combined shots, fouls, corners, and team shot and corner models."""
     featured = add_soccer_rolling_averages(matches)
     match_frame = build_match_frame(featured)
     team_frame = build_team_shot_frame(featured)
@@ -439,6 +486,8 @@ def train_soccer_models(
         "combined_shots": (match_frame, "combined_shots", "date"),
         "combined_fouls": (match_frame, "combined_fouls", "date"),
         "team_shots": (team_frame, "shots", "date"),
+        "combined_corners": (match_frame, "combined_corners", "date"),
+        "team_corners": (team_frame, "corners", "date"),
     }
     directory = _directory(artifact_dir)
     models: dict[str, dict[str, object]] = {}
@@ -613,10 +662,15 @@ def _side_table(rows: pd.DataFrame, prefix: str) -> pd.DataFrame:
         "opponent": f"{prefix}_opponent",
         "shots": f"{prefix}_shots",
         "fouls": f"{prefix}_fouls",
+        "corners": f"{prefix}_corners",
         "shots_for_L5": f"{prefix}_shots_L5",
         "shots_for_L10": f"{prefix}_shots_L10",
         "shots_allowed_L5": f"{prefix}_shots_allowed_L5",
         "shots_allowed_L10": f"{prefix}_shots_allowed_L10",
+        "corners_for_L5": f"{prefix}_corners_L5",
+        "corners_for_L10": f"{prefix}_corners_L10",
+        "corners_allowed_L5": f"{prefix}_corners_allowed_L5",
+        "corners_allowed_L10": f"{prefix}_corners_allowed_L10",
         "fouls_committed_L5": f"{prefix}_fouls_L5",
         "fouls_committed_L10": f"{prefix}_fouls_L10",
         "fouls_drawn_L5": f"{prefix}_fouls_drawn_L5",
@@ -660,6 +714,10 @@ def _soccer_baseline(frame: pd.DataFrame, target: str) -> pd.Series:
         return frame["home_fouls_L5"].astype(float) + frame["away_fouls_L5"].astype(float)
     if target == "team_shots":
         return frame["shots_for_L5"].astype(float)
+    if target == "combined_corners":
+        return frame["home_corners_L5"].astype(float) + frame["away_corners_L5"].astype(float)
+    if target == "team_corners":
+        return frame["corners_for_L5"].astype(float)
     raise ValueError(f"unknown soccer target {target!r}")
 
 
